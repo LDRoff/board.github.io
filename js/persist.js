@@ -13,7 +13,7 @@ let persistenceWorker = null;
 // Инициализируем Worker при загрузке модуля.
 if (window.Worker) {
     try {
-        persistenceWorker = new Worker('./js/persist-worker.js?v=1.2.3');
+        persistenceWorker = new Worker('./js/persist-worker.js?v=1.4.19');
         persistenceWorker.onerror = (e) => {
             console.error('Ошибка в Web Worker для сохранения:', e);
         };
@@ -73,6 +73,10 @@ function cleanLayer(layer) {
     delete newLayer.pdfDoc;
     delete newLayer.renderedPages;
     delete newLayer.cachedImage; // Важно для Text Layer (Rich Text)
+    delete newLayer._plotCache;
+    delete newLayer._geo3dCache;
+    delete newLayer._codeCache;
+    delete newLayer._isRunning;
     delete newLayer.isGeneratingImage;
     
     // Защитная очистка для стикеров

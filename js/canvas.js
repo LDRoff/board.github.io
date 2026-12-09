@@ -1,13 +1,14 @@
 // js/canvas.js
 
-import { createInitialState } from './state.js?v=1.2.3';
-import * as ui from './ui.js?v=1.2.3';
-import * as touch from './touchHandlers.js?v=1.2.3';
-import * as pointer from './pointerHandlers.js?v=1.2.3';
-import { performZoom, zoomToFit } from './zoom.js?v=1.2.3';
-import * as textTool from './text.js?v=1.2.3';
-import * as utils from './utils.js?v=1.2.3';
-import * as hitTest from './hitTest.js?v=1.2.3';
+import { createInitialState } from './state.js?v=1.4.19';
+import * as ui from './ui.js?v=1.4.19';
+import * as touch from './touchHandlers.js?v=1.4.19';
+import * as pointer from './pointerHandlers.js?v=1.4.19';
+import { performZoom, zoomToFit } from './zoom.js?v=1.4.19';
+import * as textTool from './text.js?v=1.4.19';
+import * as utils from './utils.js?v=1.4.19';
+import * as hitTest from './hitTest.js?v=1.4.19';
+import { getCodeScrollMetrics, scrollCodeLayerBy } from './codeLayer.js?v=1.4.27';
 
 export function initializeCanvas(
     canvas,
@@ -22,6 +23,8 @@ export function initializeCanvas(
     const iCtx = interactionCanvas.getContext('2d');
     const cacheCanvas = document.getElementById('cacheCanvas');
     const cacheCtx = cacheCanvas.getContext('2d');
+    const overlayCanvas = document.getElementById('overlayCanvas');
+    const oCtx = overlayCanvas ? overlayCanvas.getContext('2d') : null;
 
     const callbacks = {
         redrawCallback: redraw,
@@ -36,6 +39,7 @@ export function initializeCanvas(
         canvas, ctx,
         interactionCanvas, iCtx,
         cacheCanvas, cacheCtx,
+        overlayCanvas, oCtx,
         isInteracting: false,
         saveState: commitChange,
         spatialGrid: new Map(),
@@ -152,6 +156,27 @@ export function initializeCanvas(
         const rect = canvas.getBoundingClientRect();
         const mouseX = e.clientX - rect.left;
         const mouseY = e.clientY - rect.top;
+
+        // Если курсор над карточкой длинного кода и не зажат Ctrl — листаем сам код без входа в редактирование!
+        if (!e.ctrlKey && !e.metaKey && Array.isArray(state.layers)) {
+            const worldX = (mouseX - (state.panX || 0)) / (state.zoom || 1);
+            const worldY = (mouseY - (state.panY || 0)) / (state.zoom || 1);
+            for (let i = state.layers.length - 1; i >= 0; i--) {
+                const l = state.layers[i];
+                if (l && l.type === 'code' && !l.isEditing) {
+                    const lw = l.width || 440, lh = l.height || 260;
+                    if (worldX >= l.x && worldX <= l.x + lw && worldY >= l.y && worldY <= l.y + lh) {
+                        const m = getCodeScrollMetrics(l);
+                        if (m.maxScroll > 0) {
+                            const delta = e.deltaY > 0 ? 3 : -3;
+                            scrollCodeLayerBy(state, l, delta);
+                            return;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
 
         if (e.deltaY < 0) {
             state.performZoom('in', { x: mouseX, y: mouseY });

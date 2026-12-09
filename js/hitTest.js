@@ -1,8 +1,10 @@
 // --- START OF FILE js/hitTest.js ---
 
-import * as geo from './geometry.js?v=1.2.3';
-import { getLayersInProximity } from './utils.js?v=1.2.3';
-import { getActiveRulerForSettings } from './ui.js?v=1.2.3';
+import * as geo from './geometry.js?v=1.4.19';
+import { getLayersInProximity } from './utils.js?v=1.4.19';
+import { getActiveRulerForSettings } from './ui.js?v=1.4.19';
+import * as rulerTools from './rulerTools.js?v=1.4.19';
+import * as plotLayer from './plotLayer.js?v=1.4.19';
 
 // ... (getLayerAtPosition, getSelectionRotation, getHandleAtPosition без изменений) ...
 
@@ -89,7 +91,7 @@ export function getLayerAtPosition(pos, layers, zoom, spatialGrid, eraserRadius 
         else if (layer.type === 'curve') {
             hit = geo.isPointOnCurve(rotatedPos, layer, zoom, eraserRadius);
         }
-        else if (['text', 'image', 'pdf'].includes(layer.type)) {
+        else if (['text', 'image', 'pdf', 'formula', 'plot', 'geo3d', 'code', 'table', 'curtain', 'intervalLine', 'trigCircle', 'graph', 'circuit', 'numberLine', 'coordPlane', 'squaresTable', 'periodicTable', 'chemElement', 'solubilityTable', 'refCard', 'planimetry', 'optics', 'mechanics', 'chemReaction', 'chemOrganic'].includes(layer.type)) {
             // Text, images, and PDFs should be selectable by clicking anywhere inside their bounds
             hit = geo.isPointInRect(rotatedPos, box, eraserRadius, false);
         }
@@ -152,6 +154,8 @@ export function getLayerAtPosition(pos, layers, zoom, spatialGrid, eraserRadius 
  * Оптимизированный поиск слоя для ластика.
  * Использует Spatial Grid для получения списка кандидатов (вместо перебора всех слоев).
  */
+const NON_ERASABLE_LAYER_TYPES = new Set(['image', 'pdf', 'plot', 'text', 'formula', 'geo3d', 'code', 'table', 'curtain', 'intervalLine', 'trigCircle', 'graph', 'circuit', 'numberLine', 'coordPlane', 'squaresTable', 'periodicTable', 'chemElement', 'solubilityTable', 'refCard', 'planimetry', 'optics', 'mechanics', 'chemReaction', 'chemOrganic']);
+
 export function getLayerForEraser(pos, layers, zoom, spatialGrid, bboxCache, eraserWidth = 40) {
     // 1. Получаем список кандидатов из Spatial Grid (ближайшие объекты)
     // Если сетка не инициализирована (например, при старте), используем полный список.
@@ -201,6 +205,10 @@ export function getLayerForEraser(pos, layers, zoom, spatialGrid, bboxCache, era
 
     for (let i = candidates.length - 1; i >= 0; i--) {
         const layer = candidates[i];
+
+        if (NON_ERASABLE_LAYER_TYPES.has(layer.type)) {
+            continue;
+        }
 
         if (layer.parentId) {
             const parent = findParent(layer.parentId);
@@ -291,6 +299,26 @@ export function getHandleAtPosition(pos, layers, zoom, groupRotation) {
         }
     }
 
+    if (isSingleSelection && (layer.type === 'line' || layer.type === 'arrow')) {
+        let p1 = { x: layer.x1, y: layer.y1 };
+        let p2 = { x: layer.x2, y: layer.y2 };
+        const rot = layer.rotation || 0;
+        if (rot) {
+            const cx = (layer.x1 + layer.x2) / 2 + (layer.pivot ? layer.pivot.x : 0);
+            const cy = (layer.y1 + layer.y2) / 2 + (layer.pivot ? layer.pivot.y : 0);
+            p1 = geo.rotatePoint(p1, { x: cx, y: cy }, rot);
+            p2 = geo.rotatePoint(p2, { x: cx, y: cy }, rot);
+        }
+        const hitR = 14 / zoom;
+        if (Math.hypot(pos.x - p2.x, pos.y - p2.y) <= hitR) {
+            return { type: 'lineEndpoint', endpoint: 2 };
+        }
+        if (Math.hypot(pos.x - p1.x, pos.y - p1.y) <= hitR) {
+            return { type: 'lineEndpoint', endpoint: 1 };
+        }
+        return null;
+    }
+
     const box = geo.getGroupLogicalBoundingBox(layers);
     if (!box) return null;
 
@@ -304,7 +332,9 @@ export function getHandleAtPosition(pos, layers, zoom, groupRotation) {
         pivotY = centerY + layer.pivot.y;
     }
 
-    if (isSingleSelection && layer) {
+    // У формул и графиков нет настраиваемого пивота: центр — это перемещение.
+    const noPivot = isSingleSelection && layer && ['formula', 'plot', 'geo3d', 'code', 'table', 'curtain', 'intervalLine', 'trigCircle', 'graph', 'circuit', 'numberLine', 'coordPlane', 'squaresTable', 'periodicTable', 'chemElement', 'solubilityTable', 'refCard', 'planimetry', 'optics', 'mechanics', 'chemReaction', 'chemOrganic'].includes(layer.type);
+    if (isSingleSelection && layer && !noPivot) {
         if (pos.x >= pivotX - halfGeneralHandle && pos.x <= pivotX + halfGeneralHandle && pos.y >= pivotY - halfGeneralHandle && pos.y <= pivotY + halfGeneralHandle) {
             return 'pivot';
         }
@@ -353,6 +383,27 @@ export function layerInRect(layer, rect) {
 
     // Precise check: does the actual stroke/line intersect the selection rect?
     return geo.doesStrokeIntersectRect(layer, rect);
+}
+
+// Кнопки на карточке графика: «настройки» и «удалить».
+// Рисуются на overlay-слое, поэтому проверяются отдельно от обычных слоёв.
+export function getHitPlotButton(pos, selectedLayers, zoom) {
+    if (!Array.isArray(selectedLayers) || selectedLayers.length === 0) return null;
+    const sf = 1 / (zoom || 1);
+
+    for (let i = selectedLayers.length - 1; i >= 0; i--) {
+        const layer = selectedLayers[i];
+        if (!layer || layer.type !== 'plot') continue;
+
+        const rects = plotLayer.getPlotButtonRects(layer, sf);
+        for (const part of ['settings', 'delete']) {
+            const r = rects[part];
+            if (pos.x >= r.x && pos.x <= r.x + r.w && pos.y >= r.y && pos.y <= r.y + r.h) {
+                return { layer, part };
+            }
+        }
+    }
+    return null;
 }
 
 export function getHitRulerPart(pos, rulers, zoom) {
@@ -432,6 +483,48 @@ export function getHitRulerPart(pos, rulers, zoom) {
                 if (inHollowArch || inHollowBase) {
                     continue;
                 }
+                return { ruler, part: 'body' };
+            }
+            continue;
+        }
+
+        if (rulerTools.isTriangleRuler(ruler)) {
+            const geom = rulerTools.getTriangleGeometry(ruler);
+
+            if (scaleFactor <= 3) {
+                const handles = rulerTools.getTriangleHandles(ruler, scaleFactor);
+                const handleRadius = 12 * scaleFactor;
+                const isActive = getActiveRulerForSettings() === ruler;
+
+                if (!isActive) {
+                    if (Math.hypot(localX - handles.delete.x, localY - handles.delete.y) <= handleRadius) {
+                        return { ruler, part: 'delete' };
+                    }
+                    if (Math.hypot(localX - handles.settings.x, localY - handles.settings.y) <= handleRadius) {
+                        return { ruler, part: 'settings' };
+                    }
+                } else {
+                    // Зелёный пивот угольника (как у линейки и транспортира)
+                    const pivotRadius = 15 * scaleFactor;
+                    const pivotOffset = ruler.pivotOffset || 0;
+                    const pivotOffsetY = ruler.pivotOffsetY || 0;
+                    if (Math.hypot(localX - pivotOffset, localY - pivotOffsetY) <= pivotRadius) {
+                        return { ruler, part: 'pivot' };
+                    }
+                }
+
+                if (Math.hypot(localX - handles.resize.x, localY - handles.resize.y) <= handleRadius) {
+                    return { ruler, part: 'resize' };
+                }
+                if (Math.hypot(localX - handles.rotateP.x, localY - handles.rotateP.y) <= handleRadius) {
+                    return { ruler, part: 'rotate' };
+                }
+                if (Math.hypot(localX - handles.rotateQ.x, localY - handles.rotateQ.y) <= handleRadius) {
+                    return { ruler, part: 'rotate' };
+                }
+            }
+
+            if (rulerTools.isPointInTriangle(localX, localY, geom)) {
                 return { ruler, part: 'body' };
             }
             continue;

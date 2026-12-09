@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="calcBody" x1="0.15" y1="0.05" x2="0.85" y2="0.95">
+      <stop offset="0%" stop-color="#9b8cff"/>
+      <stop offset="45%" stop-color="#6c5ce7"/>
+      <stop offset="100%" stop-color="#4c3fd6"/>
+    </linearGradient>
+    <linearGradient id="calcScreen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#e8e6ff"/>
+    </linearGradient>
+    <linearGradient id="calcKey" x1="0.2" y1="0.1" x2="0.8" y2="0.95">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#e3e1f8"/>
+    </linearGradient>
+  </defs>
+  <rect x="20" y="10" width="88" height="108" rx="22" fill="url(#calcBody)"/>
+  <rect x="24" y="14" width="80" height="24" rx="14" fill="rgba(255,255,255,0.16)"/>
+  <rect x="32" y="24" width="64" height="24" rx="9" fill="url(#calcScreen)"/>
+  <rect x="32" y="58" width="18" height="16" rx="6" fill="url(#calcKey)"/>
+  <rect x="55" y="58" width="18" height="16" rx="6" fill="url(#calcKey)"/>
+  <rect x="78" y="58" width="18" height="16" rx="6" fill="url(#calcKey)"/>
+  <rect x="32" y="80" width="18" height="16" rx="6" fill="url(#calcKey)"/>
+  <rect x="55" y="80" width="18" height="16" rx="6" fill="url(#calcKey)"/>
+  <rect x="78" y="80" width="18" height="28" rx="7" fill="#c4b5fd"/>
+  <rect x="32" y="101" width="41" height="10" rx="5" fill="url(#calcKey)"/>
+</svg>

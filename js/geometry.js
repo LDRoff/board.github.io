@@ -70,7 +70,7 @@ export function getTransformedBoundingBox(layer) {
 
 export function getBoundingBox(layer) {
     if (!layer) return null;
-    if (layer.type === 'rect' || layer.type === 'image' || layer.type === 'text' || layer.type === 'pdf' || layer.type === 'sticker') {
+    if (layer.type === 'rect' || layer.type === 'image' || layer.type === 'text' || layer.type === 'pdf' || layer.type === 'sticker' || layer.type === 'formula' || layer.type === 'plot' || layer.type === 'geo3d' || layer.type === 'code' || layer.type === 'table' || layer.type === 'curtain' || layer.type === 'intervalLine' || layer.type === 'trigCircle' || layer.type === 'graph' || layer.type === 'circuit' || layer.type === 'numberLine' || layer.type === 'coordPlane' || layer.type === 'squaresTable' || layer.type === 'periodicTable' || layer.type === 'chemElement' || layer.type === 'solubilityTable' || layer.type === 'refCard' || layer.type === 'planimetry' || layer.type === 'optics' || layer.type === 'mechanics' || layer.type === 'chemReaction' || layer.type === 'chemOrganic') {
         const pad = (layer.lineWidth || 2) / 2 + 2;
         return { x: layer.x - pad, y: layer.y - pad, width: layer.width + pad * 2, height: layer.height + pad * 2 };
     }
@@ -81,7 +81,9 @@ export function getBoundingBox(layer) {
         return { x: layer.cx - rx - pad, y: layer.cy - ry - pad, width: rx * 2 + pad * 2, height: ry * 2 + pad * 2 };
     }
     if (layer.type === 'line' || layer.type === 'arrow') {
-        const pad = (layer.lineWidth || 2) / 2 + 2;
+        const lw = Math.max(1, Number(layer.lineWidth) || 2);
+        const basePad = lw / 2 + 2;
+        const pad = layer.type === 'arrow' ? Math.max(basePad, 12 + lw * 3.5) : basePad;
         return { x: Math.min(layer.x1, layer.x2) - pad, y: Math.min(layer.y1, layer.y2) - pad, width: Math.abs(layer.x1 - layer.x2) + pad * 2, height: Math.abs(layer.y1 - layer.y2) + pad * 2 };
     }
     if (layer.type === 'parallelogram') { const x_coords = [layer.x, layer.x + layer.width, layer.x + layer.slantOffset, layer.x + layer.width + layer.slantOffset]; const y_coords = [layer.y, layer.y + layer.height]; const minX = Math.min(...x_coords); const maxX = Math.max(...x_coords); const minY = Math.min(...y_coords); const maxY = Math.max(...y_coords); const pad = (layer.lineWidth || 2) / 2 + 2; return { x: minX - pad, y: minY - pad, width: maxX - minX + pad * 2, height: maxY - minY + pad * 2 }; }

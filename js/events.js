@@ -1,11 +1,12 @@
-import { getEditorTextarea } from './text.js?v=1.2.3';
-import { getGroupBoundingBox } from './geometry.js?v=1.2.3';
-import * as geo from './geometry.js?v=1.2.3';
-import { drawLayer } from './renderer.js?v=1.2.3';
-import * as utils from './utils.js?v=1.2.3';
-import { updateCursor } from './ui.js?v=1.2.3';
+import { getEditorTextarea } from './text.js?v=1.4.19';
+import { getGroupBoundingBox } from './geometry.js?v=1.4.19';
+import * as geo from './geometry.js?v=1.4.19';
+import { drawLayer } from './renderer.js?v=1.4.19';
+import * as utils from './utils.js?v=1.4.19';
+import { updateCursor } from './ui.js?v=1.4.19';
+import { openToolsCatalog, isToolsCatalogOpen, launchCatalogToolById } from './toolsCatalog.js?v=1.4.21';
 
-const shapes2DOrder = ['rect', 'ellipse', 'line', 'curve', 'parallelogram', 'triangle', 'trapezoid', 'rhombus'];
+const shapes2DOrder = ['rect', 'ellipse', 'line', 'arrow', 'curve', 'parallelogram', 'triangle', 'trapezoid', 'rhombus'];
 const shapes3DOrder = ['sphere', 'cone', 'parallelepiped', 'pyramid', 'frustum', 'truncated-pyramid', 'truncated-sphere'];
 const CUSTOM_MIME_TYPE = 'web application/x-drawing-board-layers+json';
 
@@ -222,12 +223,17 @@ export function initializeEventListeners(canvasState, handlers) {
     const drawingCanvas = canvasState.canvas;
 
     window.addEventListener('keydown', (e) => {
-        if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT' || e.target.isContentEditable || canvasState.isEditingText) {
+        if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT' || e.target.isContentEditable || canvasState.isEditingText || canvasState.isEditingCode || canvasState.isEditingWidget) {
             return;
         }
+        if (isToolsCatalogOpen()) return;
 
         if (e.ctrlKey || e.metaKey) {
             switch (e.code) {
+                case 'KeyK':
+                    e.preventDefault();
+                    openToolsCatalog();
+                    break;
                 case 'KeyZ': e.preventDefault(); performUndo(); break;
                 case 'KeyY': e.preventDefault(); performRedo(); break;
                 case 'KeyS':
@@ -336,8 +342,20 @@ export function initializeEventListeners(canvasState, handlers) {
                     const textarea = getEditorTextarea();
                     if (textarea) textarea.blur();
                 }
+                else if (canvasState.rotatingGeo3dLayerId) {
+                    canvasState.rotatingGeo3dLayerId = null;
+                    canvasState.redraw();
+                    canvasState.updateFloatingToolbar();
+                }
                 else if (canvasState.selectedLayers.length > 0) {
                     handlers.performDeselect();
+                }
+                else if (canvasState.editingAnnotationsLayerId) {
+                    const parentLayer = canvasState.layers.find(l => l.id === canvasState.editingAnnotationsLayerId);
+                    canvasState.editingAnnotationsLayerId = null;
+                    canvasState.selectedLayers = parentLayer ? [parentLayer] : [];
+                    canvasState.redraw();
+                    canvasState.updateFloatingToolbar();
                 }
                 break;
 
@@ -409,6 +427,20 @@ export function initializeEventListeners(canvasState, handlers) {
             case 'KeyK':
                 e.preventDefault();
                 document.getElementById('addStickerBtn')?.click();
+                drawingCanvas.focus({ preventScroll: true });
+                break;
+            case 'Slash':
+                e.preventDefault();
+                openToolsCatalog();
+                break;
+            case 'KeyF':
+                e.preventDefault();
+                launchCatalogToolById('formula');
+                drawingCanvas.focus({ preventScroll: true });
+                break;
+            case 'KeyG':
+                e.preventDefault();
+                launchCatalogToolById('plot');
                 drawingCanvas.focus({ preventScroll: true });
                 break;
             case 'KeyS':

@@ -1,8 +1,10 @@
 // --- START OF FILE js/actions.js ---
 
-import { getBoundingBox, getGroupBoundingBox, rotatePoint } from './geometry.js?v=1.2.3';
-import * as hitTest from './hitTest.js?v=1.2.3';
-import { snapToGrid, getLayersInProximity, createTextImage } from './utils.js?v=1.2.3';
+import { getBoundingBox, getGroupBoundingBox, rotatePoint } from './geometry.js?v=1.4.19';
+import * as hitTest from './hitTest.js?v=1.4.19';
+import { snapToGrid, snapToRulers, getLayersInProximity, createTextImage } from './utils.js?v=1.4.19';
+import { applyNumberLineResize } from './numberLineLayer.js?v=1.4.26';
+import { applyCoordPlaneResize } from './coordPlaneLayer.js?v=1.4.26';
 
 export function handleMove(state, pos, event) {
     let dx = pos.x - state.dragStartPos.x;
@@ -86,7 +88,7 @@ export function handleMove(state, pos, event) {
     state.transformGroup.forEach((layer, index) => {
         const originalLayer = state.originalTransformGroup[index];
 
-        if (['rect', 'image', 'text', 'pdf', 'sticker'].includes(layer.type)) {
+        if (['rect', 'image', 'text', 'pdf', 'sticker', 'formula', 'plot', 'geo3d', 'code', 'table', 'curtain', 'intervalLine', 'trigCircle', 'graph', 'circuit', 'numberLine', 'coordPlane', 'squaresTable', 'periodicTable', 'chemElement', 'solubilityTable', 'refCard', 'planimetry', 'optics', 'mechanics', 'chemReaction', 'chemOrganic'].includes(layer.type)) {
             layer.x = originalLayer.x + dx;
             layer.y = originalLayer.y + dy;
             if (layer.type === 'sticker' && window.stickerApp && window.stickerApp.stickers) {
@@ -238,7 +240,7 @@ export function handleScale(state, pos, event) {
         case 'right': newRight = localPos.x; break;
     }
 
-    const hasImageOrPdf = state.selectedLayers.some(l => l.type === 'image' || l.type === 'pdf');
+    const hasImageOrPdf = state.selectedLayers.some(l => l.type === 'image' || l.type === 'pdf' || l.type === 'formula' || l.type === 'plot' || l.type === 'geo3d');
     const proportionalSetting = state.proportionalScale !== false; // true по умолчанию
     const isProportionalDefault = hasImageOrPdf && proportionalSetting;
     
@@ -307,11 +309,12 @@ export function handleScale(state, pos, event) {
             layer.y = newLayerProps.y;
 
             if (!['left', 'right', 'top', 'bottom'].includes(handle)) {
-                // Угловое масштабирование: меняем fontSize и оба размера
+                // Угловое масштабирование: меняем fontSize и сохраняем пропорцию высоты,
+                // чтобы текст не вытягивался по вертикали при неравномерном растяжении группы
                 const avgScale = (scaleX + scaleY) / 2;
                 layer.fontSize = originalLayer.fontSize * avgScale;
                 layer.width = newLayerProps.width;
-                layer.height = newLayerProps.height;
+                layer.height = originalLayer.height * avgScale;
 
                 if (layer.content) {
                     const tempDiv = document.createElement('div');
@@ -329,13 +332,14 @@ export function handleScale(state, pos, event) {
                 }
 
             } else if (['left', 'right'].includes(handle)) {
-                // Горизонтальное: только ширина меняется, высота пересчитается в renderer.js
+                // Горизонтальное: только ширина меняется, высота пересчитается при reflow
                 layer.width = newLayerProps.width;
 
             } else {
-                // Вертикальное (top/bottom): высота меняется пользователем
+                // Вертикальное (top/bottom): не растягиваем буквы по вертикали!
+                // Текст смещается вместе с группой (layer.y), но сохраняет естественную высоту.
                 layer.width = newLayerProps.width;
-                layer.height = newLayerProps.height;
+                layer.height = originalLayer.height;
             }
 
             // Запускаем фоновое обновление картинки с переносом строк
@@ -348,8 +352,26 @@ export function handleScale(state, pos, event) {
             return;
         }
 
-        if (['rect', 'image', 'pdf', 'sticker'].includes(layer.type)) {
+        if (layer.type === 'numberLine') {
+            applyNumberLineResize(layer, originalLayer, newLayerProps, handle);
+            return;
+        }
+        if (layer.type === 'coordPlane') {
+            applyCoordPlaneResize(layer, originalLayer, newLayerProps, handle);
+            return;
+        }
+
+        if (['rect', 'image', 'pdf', 'sticker', 'formula', 'plot', 'geo3d', 'code', 'table', 'curtain', 'intervalLine', 'trigCircle', 'graph', 'circuit', 'squaresTable', 'periodicTable', 'chemElement', 'solubilityTable', 'refCard', 'planimetry', 'optics', 'mechanics', 'chemReaction', 'chemOrganic'].includes(layer.type)) {
             Object.assign(layer, { x: newLayerProps.x, y: newLayerProps.y, width: newLayerProps.width, height: newLayerProps.height });
+            if (layer.type === 'table') {
+                const origFont = Number(originalLayer.fontSize) || 16;
+                const scaleFactor = ['left', 'right'].includes(handle)
+                    ? Math.min(1, scaleX)
+                    : ['top', 'bottom'].includes(handle)
+                        ? scaleY
+                        : Math.min(scaleX, scaleY);
+                layer.fontSize = Math.max(7, Math.min(48, Math.round(origFont * scaleFactor * 10) / 10));
+            }
             if (layer.type === 'sticker' && window.stickerApp && window.stickerApp.stickers) {
                 const s = window.stickerApp.stickers.find(st => st.id === layer.id);
                 if (s) {
@@ -480,7 +502,7 @@ export function handleMovePivot(state, pos) {
 
     const applyOffset = (p, d) => ({ x: p.x + d.x, y: p.y + d.y });
 
-    if (['rect', 'image', 'text', 'pdf', 'parallelogram', 'parallelepiped'].includes(layer.type)) {
+    if (['rect', 'image', 'text', 'pdf', 'parallelogram', 'parallelepiped', 'formula', 'plot', 'geo3d', 'code', 'table', 'curtain', 'intervalLine', 'trigCircle', 'graph', 'circuit', 'numberLine', 'coordPlane', 'squaresTable', 'periodicTable', 'chemElement', 'solubilityTable', 'refCard', 'planimetry', 'optics', 'mechanics', 'chemReaction', 'chemOrganic'].includes(layer.type)) {
         layer.x = originalLayer.x + dx;
         layer.y = originalLayer.y + dy;
     } else if (['triangle', 'trapezoid', 'rhombus'].includes(layer.type)) {
@@ -650,4 +672,78 @@ export function endSelectionBox(state, pos, event) {
         state.selectedLayers = layersInBox;
     }
 }
+export function handleEditLinePoint(state, pos, event) {
+    const handleInfo = state.scalingHandle;
+    const layer = state.selectedLayers && state.selectedLayers[0];
+    if (!handleInfo || !layer || (layer.type !== 'line' && layer.type !== 'arrow')) return;
+
+    const isStart = handleInfo.endpoint === 1;
+    const anchor = isStart ? { x: layer.x2, y: layer.y2 } : { x: layer.x1, y: layer.y1 };
+    let finalPos = { x: pos.x, y: pos.y };
+
+    // Примагничивание к концам других линий/стрелок (удобно стыковать векторы и геометрические отрезки)
+    const shouldSnap = (state.snappingMode === 'manual' && event && event.altKey)
+        || (state.snappingMode === 'auto' && !(event && event.altKey));
+    let snappedToVertex = false;
+    if (shouldSnap && !(event && event.shiftKey)) {
+        const VERTEX_SNAP = 12 / state.zoom;
+        let bestDist = VERTEX_SNAP;
+        const nearby = state.spatialGrid
+            ? getLayersInProximity(state.spatialGrid, { x: pos.x - VERTEX_SNAP, y: pos.y - VERTEX_SNAP, width: VERTEX_SNAP * 2, height: VERTEX_SNAP * 2 })
+            : (state.layers || []);
+        for (const other of nearby) {
+            if (!other || other.id === layer.id) continue;
+            const pts = [];
+            if (other.type === 'line' || other.type === 'arrow') {
+                pts.push({ x: other.x1, y: other.y1 }, { x: other.x2, y: other.y2 });
+            } else if (other.type === 'triangle' || other.type === 'trapezoid' || other.type === 'rhombus') {
+                if (other.p1) pts.push(other.p1);
+                if (other.p2) pts.push(other.p2);
+                if (other.p3) pts.push(other.p3);
+                if (other.p4) pts.push(other.p4);
+            }
+            for (const pt of pts) {
+                const d = Math.hypot(pos.x - pt.x, pos.y - pt.y);
+                if (d < bestDist) {
+                    bestDist = d;
+                    finalPos = { x: pt.x, y: pt.y };
+                    snappedToVertex = true;
+                }
+            }
+        }
+    }
+
+    if (!snappedToVertex && shouldSnap) {
+        const SNAP_THRESHOLD = 10 / state.zoom;
+        const sx = snapToGrid(finalPos.x);
+        const sy = snapToGrid(finalPos.y);
+        finalPos.x = (Math.abs(sx - finalPos.x) < SNAP_THRESHOLD) ? sx : finalPos.x;
+        finalPos.y = (Math.abs(sy - finalPos.y) < SNAP_THRESHOLD) ? sy : finalPos.y;
+    }
+
+    if (event && event.shiftKey) {
+        const dx = finalPos.x - anchor.x;
+        const dy = finalPos.y - anchor.y;
+        const len = Math.hypot(dx, dy);
+        if (len > 0) {
+            const snapAngle = Math.round(Math.atan2(dy, dx) / (Math.PI / 12)) * (Math.PI / 12);
+            finalPos.x = anchor.x + len * Math.cos(snapAngle);
+            finalPos.y = anchor.y + len * Math.sin(snapAngle);
+        }
+    }
+
+    if (state.snapToRuler && state.rulers && state.rulers.length > 0) {
+        finalPos = snapToRulers(finalPos, state.rulers, state.zoom);
+    }
+
+    if (isStart) {
+        layer.x1 = finalPos.x;
+        layer.y1 = finalPos.y;
+    } else {
+        layer.x2 = finalPos.x;
+        layer.y2 = finalPos.y;
+    }
+    if (state.layerBBoxCache) state.layerBBoxCache.delete(layer.id);
+}
+
 // --- END OF FILE js/actions.js ---
