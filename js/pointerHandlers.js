@@ -1,16 +1,56 @@
 // --- START OF FILE js/pointerHandlers.js ---
 
-import * as geo from './geometry.js?v=1.2.3';
-import * as hitTest from './hitTest.js?v=1.2.3';
-import * as actions from './actions.js?v=1.2.3';
-import * as tools from './tools.js?v=1.2.3';
-import * as utils from './utils.js?v=1.2.3';
-import * as shapeRecognizer from './shapeRecognizer.js?v=1.2.3';
-import * as textTool from './text.js?v=1.2.3';
+import * as geo from './geometry.js?v=1.4.19';
+import * as hitTest from './hitTest.js?v=1.4.19';
+import * as actions from './actions.js?v=1.4.19';
+import * as tools from './tools.js?v=1.4.19';
+import * as utils from './utils.js?v=1.4.19';
+import * as shapeRecognizer from './shapeRecognizer.js?v=1.4.19';
+import * as textTool from './text.js?v=1.4.19';
 // --- ИЗМЕНЕНИЕ: Импортируем новые функции для DOM-курсора ---
-import { updateEraserCursor, hideEraserCursor, updateCursor, showRulerSettings, syncRulerSettingsAngle, getHandCursor, getHandGrabbingCursor, getSelectCursor } from './ui.js?v=1.2.3';
+import { updateEraserCursor, hideEraserCursor, updateCursor, showRulerSettings, syncRulerSettingsAngle, syncRulerSettingsSize, getHandCursor, getHandGrabbingCursor, getSelectCursor } from './ui.js?v=1.4.19';
 // -----------------------------------------------------------
-import { drawLayer, drawSelectionBox, drawRulers } from './renderer.js?v=1.2.3';
+import { drawLayer, drawSelectionBox, drawRulers, drawOffPageHighlights } from './renderer.js?v=1.4.19';
+import { getPageLayout, isInsidePage, isInsideNotebookPage } from './pages.js?v=1.4.19';
+import * as rulerTools from './rulerTools.js?v=1.4.19';
+import { openEditFormulaDialog } from './formulaLayer.js?v=1.4.19';
+import { hitTestBoardMechanicsGraph, scrubBoardMechanicsGraph } from './mechanicsLayer.js?v=1.4.40';
+
+const PAGE_DRAW_TOOLS = new Set([
+    'brush', 'smart-brush', 'text', 'curve',
+    'rect', 'ellipse', 'line', 'arrow', 'parallelogram', 'triangle', 'trapezoid', 'rhombus',
+    'sphere', 'cone', 'parallelepiped', 'pyramid', 'frustum', 'truncated-pyramid', 'truncated-sphere'
+]);
+
+const INTERACTIVE_TABLE_TYPES = new Set(['periodicTable', 'solubilityTable', 'squaresTable', 'refCard']);
+
+// Объекты-материалы, поверх которых в тетрадном режиме можно свободно писать и рисовать,
+// даже если они положены рядом с тетрадным листом (например, PDF-задачник или картинка с условием).
+const NOTEBOOK_SURFACE_TYPES = new Set([
+    'pdf', 'image', 'sticker', 'table', 'code', 'plot', 'graph', 'circuit', 'geo3d',
+    'coordPlane', 'numberLine', 'intervalLine', 'trigCircle',
+    'squaresTable', 'periodicTable', 'solubilityTable', 'chemElement', 'curtain', 'refCard', 'planimetry', 'optics', 'mechanics', 'chemReaction', 'chemOrganic'
+]);
+
+function isPointOnNotebookSideMaterial(state, pos, pad = 14) {
+    if (!state || !pos || !Array.isArray(state.layers) || state.layers.length === 0) return false;
+    for (let i = state.layers.length - 1; i >= 0; i--) {
+        const l = state.layers[i];
+        if (!l || !NOTEBOOK_SURFACE_TYPES.has(l.type)) continue;
+        const box = geo.getTransformedBoundingBox(l);
+        if (!box) continue;
+        if (pos.x >= box.x - pad && pos.x <= box.x + box.width + pad &&
+            pos.y >= box.y - pad && pos.y <= box.y + box.height + pad) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function isInsideNotebookDrawableArea(state, pos) {
+    if (isInsideNotebookPage(pos, getPageLayout(state))) return true;
+    return isPointOnNotebookSideMaterial(state, pos, 14);
+}
 
 // ... (константы и функции prepareInteractionCache, isSpenButtonPressed, checkAndHandleSpenEraser без изменений) ...
 const TOOLTIP_MESSAGES = {
@@ -36,7 +76,10 @@ function assignParentToTempLayer(state) {
 
 function prepareInteractionCache(state) {
     state.isInteracting = true;
-    
+
+    // Пока тащим/вращаем — панель элемента не нужна и мешает.
+    if (state.updateFloatingToolbar) state.updateFloatingToolbar();
+
     state.redrawInteraction = () => {
         const { iCtx, selectedLayers, cacheCanvas, interactionCanvas } = state;
         const dpr = window.devicePixelRatio || 1;
@@ -61,6 +104,22 @@ function prepareInteractionCache(state) {
         drawSelectionBox(iCtx, selectedLayers, state);
         iCtx.restore();
 
+        // Линейки и подсветку дублируем на overlay выше стикеров.
+        // Рамку выделения сюда НЕ рисуем: она уже есть на interaction-слое
+        // в новом положении, иначе на старом месте остаётся «призрак» рамки.
+        if (state.oCtx && state.overlayCanvas) {
+            const oCtx = state.oCtx;
+            oCtx.setTransform(1, 0, 0, 1, 0, 0);
+            oCtx.clearRect(0, 0, state.overlayCanvas.width, state.overlayCanvas.height);
+            oCtx.save();
+            oCtx.scale(dpr, dpr);
+            oCtx.translate(state.panX, state.panY);
+            oCtx.scale(state.zoom, state.zoom);
+            drawRulers(oCtx, state);
+            drawOffPageHighlights(oCtx, state);
+            oCtx.restore();
+        }
+
         if (state.editingAnnotationsLayerId) {
             const sticker = window.stickerApp.stickers.find(s => s.id === state.editingAnnotationsLayerId);
             if (sticker) {
@@ -84,7 +143,7 @@ function prepareInteractionCache(state) {
     state.transformGroup = Array.from(state.transformGroup);
     
     // Если нужно, создаем оригиналы для действий
-    if (['moving', 'scaling', 'rotating', 'movingPivot', 'editingCurve'].includes(state.currentAction)) {
+    if (['moving', 'scaling', 'rotating', 'movingPivot', 'editingCurve', 'editingLinePoint'].includes(state.currentAction)) {
         state.originalTransformGroup = utils.cloneLayersForAction(state.transformGroup);
     }
 
@@ -372,8 +431,28 @@ export function startDrawing(state, callbacks, hideContextMenu, e) {
             // --------------------------------------------------
             
             state.activeRuler = hitPart.ruler;
-            state.rulerAction = hitPart.part; 
+            state.rulerAction = hitPart.part;
             state.rulerStartPos = pos;
+            state.rulerSnapFeedback = null;
+            state.rulerDragOrigin = {
+                x: hitPart.ruler.x,
+                y: hitPart.ruler.y,
+                angle: hitPart.ruler.angle || 0,
+                mouseX: pos.x,
+                mouseY: pos.y,
+            };
+            state.rulerPivotDragStart = {
+                x: hitPart.ruler.pivotOffset || 0,
+                y: hitPart.ruler.pivotOffsetY || 0,
+                mouseX: pos.x,
+                mouseY: pos.y,
+            };
+
+            // Изменение размера угольника считаем от прямого угла (x, y).
+            if (hitPart.part === 'resize') {
+                state.rulerResizeStartSize = hitPart.ruler.size || 0;
+                state.rulerResizeStartDist = Math.max(1, Math.hypot(pos.x - hitPart.ruler.x, pos.y - hitPart.ruler.y));
+            }
             
             const cos = Math.cos(hitPart.ruler.angle);
             const sin = Math.sin(hitPart.ruler.angle);
@@ -394,6 +473,73 @@ export function startDrawing(state, callbacks, hideContextMenu, e) {
     }
     // --------------------------------------
 
+    // --- Режим вращения 3D-фигуры прямо на доске ---
+    if (state.rotatingGeo3dLayerId && !state.isDrawing && e.button !== 1) {
+        const geoLayer = state.layers.find(l => l.id === state.rotatingGeo3dLayerId && l.type === 'geo3d');
+        if (geoLayer) {
+            const inside = pos.x >= geoLayer.x && pos.x <= geoLayer.x + geoLayer.width
+                && pos.y >= geoLayer.y && pos.y <= geoLayer.y + geoLayer.height;
+            if (inside) {
+                state.selectedLayers = [geoLayer];
+                state.currentAction = 'rotatingGeo3d';
+                state.originalLayers = utils.cloneLayersForAction([geoLayer]);
+                state.geo3dRotateDrag = {
+                    layer: geoLayer,
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    startYaw: geoLayer.yaw || 0,
+                    startPitch: geoLayer.pitch || 0,
+                };
+                if (state.canvas) state.canvas.style.cursor = 'grabbing';
+                document.addEventListener('pointermove', state.onPointerMove);
+                document.addEventListener('pointerup', state.onPointerUp);
+                return;
+            } else {
+                state.rotatingGeo3dLayerId = null;
+                if (state.updateFloatingToolbar) state.updateFloatingToolbar();
+                redrawCallback();
+            }
+        } else {
+            state.rotatingGeo3dLayerId = null;
+        }
+    }
+
+    // --- Интерактивная перемотка графика Механики прямо на доске (scrubbing!) ---
+    if (state.activeTool === 'select' && !state.isDrawing && e.button === 0 && state.layers?.length) {
+        const gHit = hitTestBoardMechanicsGraph(state.layers, pos);
+        if (gHit) {
+            state.selectedLayers = [gHit.layer];
+            state.currentAction = 'scrubbingMechanicsGraph';
+            state.mechanicsGraphScrub = { layer: gHit.layer };
+            scrubBoardMechanicsGraph(state, gHit.layer, pos);
+            if (state.canvas) state.canvas.style.cursor = 'ew-resize';
+            document.addEventListener('pointermove', state.onPointerMove);
+            document.addEventListener('pointerup', state.onPointerUp);
+            return;
+        }
+    }
+
+    // --- Кнопки на карточке графика ---
+    if (state.layers && state.selectedLayers && state.selectedLayers.length > 0 && !state.isDrawing && e.button !== 1) {
+        const plotHit = hitTest.getHitPlotButton(pos, state.selectedLayers, state.zoom);
+        if (plotHit) {
+            if (plotHit.part === 'delete') {
+                state.layers = state.layers.filter(l => l.id !== plotHit.layer.id);
+                state.selectedLayers = state.selectedLayers.filter(l => l.id !== plotHit.layer.id);
+                if (state.tileManager) state.tileManager.clear();
+                if (state.saveState) state.saveState({ type: 'deletion', before: [plotHit.layer], after: [] });
+                if (state.saveViewState) state.saveViewState();
+                if (state.updateFloatingToolbar) state.updateFloatingToolbar();
+                redrawCallback();
+                return;
+            }
+            if (plotHit.part === 'settings') {
+                import('./plotLayer.js?v=1.4.19').then((plot) => plot.openPlotEditor(state, plotHit.layer));
+                return;
+            }
+        }
+    }
+
     const isPanToolActive = state.activeTool === 'pan' && e.button === 0;
     const isMiddleMouseButton = e.pointerType === 'mouse' && e.button === 1;
 
@@ -411,6 +557,37 @@ export function startDrawing(state, callbacks, hideContextMenu, e) {
     }
 
     if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+    // Режим «Ножницы» прямо поверх PDF/картинки на холсте:
+    // внутри документа — обводка/правка рамки; снаружи — свободное панорамирование доски!
+    // (мультитач-зум двумя пальцами и колёсико мыши при этом продолжают работать нативно)
+    if (state.snipSession) {
+        const handled = state.snipSession.onPointerDown(pos, e);
+        if (!handled) {
+            state.isPanning = true;
+            state.lastPanPos = { x: e.clientX, y: e.clientY };
+            state.canvas.style.cursor = getHandGrabbingCursor();
+        }
+        document.addEventListener('pointermove', state.onPointerMove);
+        document.addEventListener('pointerup', state.onPointerUp);
+        return;
+    }
+
+    // В тетрадном режиме рисовать и писать можно на самом тетрадном листе
+    // И поверх любых доп. материалов (PDF, картинок, карточек), положенных рядом с листом.
+    // На пустом сером поле вокруг листа тот же жест работает как удобное панорамирование.
+    if (state.canvasMode === 'notebook' && PAGE_DRAW_TOOLS.has(state.activeTool)) {
+        if (!isInsideNotebookDrawableArea(state, pos)) {
+            state.isPanning = true;
+            state.lastPanPos = { x: e.clientX, y: e.clientY };
+            if (state.activeTool !== 'laser') {
+                state.canvas.style.cursor = getHandGrabbingCursor();
+            }
+            document.addEventListener('pointermove', state.onPointerMove);
+            document.addEventListener('pointerup', state.onPointerUp);
+            return;
+        }
+    }
 
     hideContextMenu();
 
@@ -451,6 +628,168 @@ export function startDrawing(state, callbacks, hideContextMenu, e) {
                 if (!isChild || !isSamePage) {
                     clickedLayer = null;
                 }
+            }
+            if (clickedLayer && clickedLayer.type === 'plot') {
+                // Двойной клик по графику открывает его настройки.
+                state.selectedLayers = [clickedLayer];
+                import('./plotLayer.js?v=1.4.19').then((plot) => plot.openPlotEditor(state, clickedLayer));
+                if (state.updateFloatingToolbar) state.updateFloatingToolbar();
+                if (state.redraw) state.redraw();
+                return;
+            }
+            if (clickedLayer && clickedLayer.type === 'geo3d') {
+                // Двойной клик по 3D-фигуре открывает интерактивный 3D-редактор.
+                state.selectedLayers = [clickedLayer];
+                import('./geo3dLayer.js?v=1.4.20').then((g) => g.openGeo3dEditor(state, clickedLayer));
+                if (state.updateFloatingToolbar) state.updateFloatingToolbar();
+                if (state.redraw) state.redraw();
+                return;
+            }
+            if (clickedLayer && clickedLayer.type === 'code') {
+                // Двойной клик по виджету кода открывает редактор кода с песочницей.
+                state.selectedLayers = [clickedLayer];
+                import('./codeLayer.js?v=1.4.27').then((c) => c.openCodeEditor(state, clickedLayer));
+                if (state.updateFloatingToolbar) state.updateFloatingToolbar();
+                if (state.redraw) state.redraw();
+                return;
+            }
+            if (clickedLayer && clickedLayer.type === 'table') {
+                state.selectedLayers = [clickedLayer];
+                import('./tableLayer.js?v=1.4.21').then((t) => t.startInlineTableEditing(state, clickedLayer));
+                if (state.updateFloatingToolbar) state.updateFloatingToolbar();
+                if (state.redraw) state.redraw();
+                return;
+            }
+            if (clickedLayer && clickedLayer.type === 'curtain') {
+                state.selectedLayers = [clickedLayer];
+                import('./curtainLayer.js?v=1.4.21').then((c) => c.toggleCurtainReveal(state, clickedLayer));
+                return;
+            }
+            if (clickedLayer && clickedLayer.type === 'intervalLine') {
+                state.selectedLayers = [clickedLayer];
+                import('./intervalLineLayer.js?v=1.4.22').then((m) => m.startInlineIntervalEditing(state, clickedLayer));
+                if (state.updateFloatingToolbar) state.updateFloatingToolbar();
+                if (state.redraw) state.redraw();
+                return;
+            }
+            if (clickedLayer && clickedLayer.type === 'trigCircle') {
+                state.selectedLayers = [clickedLayer];
+                import('./trigCircleLayer.js?v=1.4.22').then((m) => m.startInlineTrigEditing(state, clickedLayer));
+                if (state.updateFloatingToolbar) state.updateFloatingToolbar();
+                if (state.redraw) state.redraw();
+                return;
+            }
+            if (clickedLayer && clickedLayer.type === 'graph') {
+                state.selectedLayers = [clickedLayer];
+                import('./graphLayer.js?v=1.4.23').then((m) => m.openGraphEditor(state, clickedLayer));
+                if (state.updateFloatingToolbar) state.updateFloatingToolbar();
+                if (state.redraw) state.redraw();
+                return;
+            }
+            if (clickedLayer && clickedLayer.type === 'circuit') {
+                state.selectedLayers = [clickedLayer];
+                import('./circuitLayer.js?v=1.4.27').then((m) => m.openCircuitEditor(state, clickedLayer));
+                if (state.updateFloatingToolbar) state.updateFloatingToolbar();
+                if (state.redraw) state.redraw();
+                return;
+            }
+            if (clickedLayer && clickedLayer.type === 'numberLine') {
+                state.selectedLayers = [clickedLayer];
+                import('./numberLineLayer.js?v=1.4.26').then((m) => m.startInlineNumberLineEditing(state, clickedLayer));
+                if (state.updateFloatingToolbar) state.updateFloatingToolbar();
+                if (state.redraw) state.redraw();
+                return;
+            }
+            if (clickedLayer && clickedLayer.type === 'coordPlane') {
+                state.selectedLayers = [clickedLayer];
+                import('./coordPlaneLayer.js?v=1.4.26').then((m) => m.startInlineCoordPlaneEditing(state, clickedLayer));
+                if (state.updateFloatingToolbar) state.updateFloatingToolbar();
+                if (state.redraw) state.redraw();
+                return;
+            }
+            if (clickedLayer && clickedLayer.type === 'squaresTable') {
+                state.selectedLayers = [clickedLayer];
+                import('./squaresTableLayer.js?v=1.4.27').then((m) => m.startInlineSquaresEditing(state, clickedLayer));
+                if (state.updateFloatingToolbar) state.updateFloatingToolbar();
+                if (state.redraw) state.redraw();
+                return;
+            }
+            if (clickedLayer && clickedLayer.type === 'periodicTable') {
+                // Двойной клик по клетке элемента в Таблице Менделеева сразу выносит его интерактивную карточку рядом!
+                state.selectedLayers = [clickedLayer];
+                import('./chemWidgetsLayer.js?v=1.4.27').then((m) => {
+                    const hitZ = m.hitTestPeriodicTableCell(clickedLayer, pos.x, pos.y);
+                    if (hitZ !== null) {
+                        clickedLayer.selectedZ = hitZ;
+                        if (state.tileManager) state.tileManager.invalidateLayer(clickedLayer, state);
+                        m.addChemElementToBoard(state, {
+                            z: hitZ,
+                            x: clickedLayer.x + clickedLayer.width + 220,
+                            y: clickedLayer.y + 150,
+                        });
+                    } else {
+                        m.startInlineChemWidgetEditing(state, clickedLayer);
+                    }
+                });
+                if (state.updateFloatingToolbar) state.updateFloatingToolbar();
+                if (state.redraw) state.redraw();
+                return;
+            }
+            if (clickedLayer && ['chemElement', 'solubilityTable'].includes(clickedLayer.type)) {
+                state.selectedLayers = [clickedLayer];
+                import('./chemWidgetsLayer.js?v=1.4.27').then((m) => m.startInlineChemWidgetEditing(state, clickedLayer));
+                if (state.updateFloatingToolbar) state.updateFloatingToolbar();
+                if (state.redraw) state.redraw();
+                return;
+            }
+            if (clickedLayer && clickedLayer.type === 'refCard') {
+                state.selectedLayers = [clickedLayer];
+                import('./examReference.js?v=1.4.30').then((m) => m.openExamReference(state, { subject: clickedLayer.subject, exam: clickedLayer.exam })).catch(() => {});
+                if (state.updateFloatingToolbar) state.updateFloatingToolbar();
+                if (state.redraw) state.redraw();
+                return;
+            }
+            if (clickedLayer && clickedLayer.type === 'planimetry') {
+                state.selectedLayers = [clickedLayer];
+                import('./planimetryLayer.js?v=1.4.33').then((m) => m.openPlanimetryEditor(state, clickedLayer)).catch(() => {});
+                if (state.updateFloatingToolbar) state.updateFloatingToolbar();
+                if (state.redraw) state.redraw();
+                return;
+            }
+            if (clickedLayer && clickedLayer.type === 'optics') {
+                state.selectedLayers = [clickedLayer];
+                import('./opticsLayer.js?v=1.4.35').then((m) => m.openOpticsEditor(state, clickedLayer)).catch(() => {});
+                if (state.updateFloatingToolbar) state.updateFloatingToolbar();
+                if (state.redraw) state.redraw();
+                return;
+            }
+            if (clickedLayer && clickedLayer.type === 'mechanics') {
+                state.selectedLayers = [clickedLayer];
+                import('./mechanicsLayer.js?v=1.4.40').then((m) => m.openMechanicsEditor(state, clickedLayer)).catch(() => {});
+                if (state.updateFloatingToolbar) state.updateFloatingToolbar();
+                if (state.redraw) state.redraw();
+                return;
+            }
+            if (clickedLayer && clickedLayer.type === 'chemReaction') {
+                state.selectedLayers = [clickedLayer];
+                import('./chemReactionLayer.js?v=1.4.41').then((m) => m.openChemReactionEditor(state, clickedLayer)).catch(() => {});
+                if (state.updateFloatingToolbar) state.updateFloatingToolbar();
+                if (state.redraw) state.redraw();
+                return;
+            }
+            if (clickedLayer && clickedLayer.type === 'chemOrganic') {
+                state.selectedLayers = [clickedLayer];
+                import('./chemOrganicLayer.js?v=1.4.41').then((m) => m.openChemOrganicEditor(state, clickedLayer)).catch(() => {});
+                if (state.updateFloatingToolbar) state.updateFloatingToolbar();
+                if (state.redraw) state.redraw();
+                return;
+            }
+            if (clickedLayer && clickedLayer.type === 'formula') {
+                // Двойной клик по формуле открывает её редактор.
+                state.selectedLayers = [clickedLayer];
+                openEditFormulaDialog(state, clickedLayer);
+                if (state.redraw) state.redraw();
+                return;
             }
             if (clickedLayer && clickedLayer.type === 'text') {
                 state.selectedLayers = [clickedLayer];
@@ -524,13 +863,21 @@ export function startDrawing(state, callbacks, hideContextMenu, e) {
         }
 
         if (handle) {
-            document.querySelectorAll('.floating-toolbar:not(#floating-ruler-toolbar)').forEach(tb => tb.classList.remove('visible'));
+            document.querySelectorAll('.floating-toolbar:not(#floating-ruler-toolbar):not(#floating-sticker-toolbar):not(#floating-sticker-link-toolbar)').forEach(tb => tb.classList.remove('visible'));
             state.scalingHandle = handle;
             if (typeof handle === 'object' && (handle.type === 'curveNode' || handle.type === 'curveHandle')) {
                 if (handle.type === 'curveNode' && state.selectedCurveNodeIndex !== handle.nodeIndex) { state.selectedCurveNodeIndex = handle.nodeIndex; }
                 else if (handle.type === 'curveHandle') { state.selectedCurveNodeIndex = null; }
                 state.currentAction = 'editingCurve';
                 state.originalLayers = utils.cloneLayersForAction(state.selectedLayers);
+            } else if (typeof handle === 'object' && handle.type === 'lineEndpoint') {
+                const targetLine = state.selectedLayers[0];
+                state.originalLayers = utils.cloneLayersForAction(state.selectedLayers);
+                if (targetLine && targetLine.rotation) {
+                    utils.applyTransformations(targetLine);
+                }
+                state.currentAction = 'editingLinePoint';
+                state.canvas.style.cursor = 'crosshair';
             } else if (handle === 'pivot') {
                 state.currentAction = 'movingPivot';
                 state.canvas.style.cursor = 'none';
@@ -570,10 +917,14 @@ export function startDrawing(state, callbacks, hideContextMenu, e) {
                 const rotatedPos = geo.rotatePoint(pos, center, -rotation);
                 const logicalBox = geo.getGroupLogicalBoundingBox(state.selectedLayers);
 
-                if (geo.isPointInRect(rotatedPos, logicalBox)) {
-                    document.querySelectorAll('.floating-toolbar:not(#floating-ruler-toolbar)').forEach(tb => tb.classList.remove('visible'));
-                    
+                const singleSel = state.selectedLayers.length === 1 ? state.selectedLayers[0] : null;
+                const isHitSelectedBody = (singleSel && (singleSel.type === 'line' || singleSel.type === 'arrow'))
+                    ? geo.isPointOnLineSegment(rotatedPos, singleSel, state.zoom)
+                    : geo.isPointInRect(rotatedPos, logicalBox);
+
+                if (isHitSelectedBody) {
                     if (state.editingAnnotationsLayerId && state.selectedLayers.length === 1 && state.selectedLayers[0].id === state.editingAnnotationsLayerId) {
+                        document.querySelectorAll('.floating-toolbar:not(#floating-ruler-toolbar):not(#floating-sticker-toolbar):not(#floating-sticker-link-toolbar)').forEach(tb => tb.classList.remove('visible'));
                         state.currentAction = 'selectionBox';
                         state.startPos = pos;
                         redrawCallback();
@@ -581,6 +932,17 @@ export function startDrawing(state, callbacks, hideContextMenu, e) {
                         state.updateFloatingToolbar();
                         return;
                     }
+
+                    // Для интерактивных таблиц (Менделеева, растворимости, квадратов, карточек справочника) НЕ начинаем тяжёлое
+                    // перетаскивание и снимок кэша прямо на pointerdown — ждём сдвиг > 6px,
+                    // чтобы одиночный клик по клетке работал мгновенно и без фриза!
+                    if (state.selectedLayers.length === 1 && INTERACTIVE_TABLE_TYPES.has(state.selectedLayers[0].type)) {
+                        state.currentAction = 'pendingTableDrag';
+                        state._pendingTableDrag = { clientX: e.clientX, clientY: e.clientY, layer: state.selectedLayers[0] };
+                        return;
+                    }
+
+                    document.querySelectorAll('.floating-toolbar:not(#floating-ruler-toolbar):not(#floating-sticker-toolbar):not(#floating-sticker-link-toolbar)').forEach(tb => tb.classList.remove('visible'));
 
                     state.currentAction = 'moving';
                     state.canvas.style.cursor = getHandCursor();
@@ -657,12 +1019,15 @@ export function startDrawing(state, callbacks, hideContextMenu, e) {
                     state.selectedLayers = [clickedLayer];
                     state.selectedCurveNodeIndex = null;
                 }
-                document.querySelectorAll('.floating-toolbar:not(#floating-ruler-toolbar)').forEach(tb => tb.classList.remove('visible'));
-                
                 if (state.editingAnnotationsLayerId && clickedLayer.id === state.editingAnnotationsLayerId) {
+                    document.querySelectorAll('.floating-toolbar:not(#floating-ruler-toolbar):not(#floating-sticker-toolbar):not(#floating-sticker-link-toolbar)').forEach(tb => tb.classList.remove('visible'));
                     state.currentAction = 'selectionBox';
                     state.startPos = pos;
+                } else if (state.selectedLayers.length === 1 && INTERACTIVE_TABLE_TYPES.has(state.selectedLayers[0].type)) {
+                    state.currentAction = 'pendingTableDrag';
+                    state._pendingTableDrag = { clientX: e.clientX, clientY: e.clientY, layer: state.selectedLayers[0] };
                 } else {
+                    document.querySelectorAll('.floating-toolbar:not(#floating-ruler-toolbar):not(#floating-sticker-toolbar):not(#floating-sticker-link-toolbar)').forEach(tb => tb.classList.remove('visible'));
                     state.currentAction = 'moving';
                     state.canvas.style.cursor = getHandCursor();
                     state.originalLayers = utils.cloneLayersForAction(state.selectedLayers);
@@ -901,6 +1266,11 @@ export function draw(state, callbacks, e) {
         state.lastPointerClientPos = { x: e.clientX, y: e.clientY };
     }
 
+    if (!state.isPanning && !state.isDrawing && state.canvasMode === 'notebook' && PAGE_DRAW_TOOLS.has(state.activeTool)) {
+        const pagePos = utils.getMousePos(e, state);
+        if (!isInsideNotebookDrawableArea(state, pagePos)) return;
+    }
+
     const { redrawCallback, saveViewStateCallback, drawBackgroundCallback } = callbacks;
     const dpr = window.devicePixelRatio || 1;
 
@@ -923,6 +1293,11 @@ export function draw(state, callbacks, e) {
         if (saveViewStateCallback) {
             saveViewStateCallback();
         }
+        return;
+    }
+
+    if (state.snipSession && state.snipSession.dragMode) {
+        state.snipSession.onPointerMove(utils.getMousePos(e, state));
         return;
     }
 
@@ -958,57 +1333,85 @@ export function draw(state, callbacks, e) {
     if (state.activeRuler) {
         const pos = utils.getMousePos(e, state);
         if (state.rulerAction === 'body') {
-            const dx = pos.x - state.rulerStartPos.x;
-            const dy = pos.y - state.rulerStartPos.y;
-            state.activeRuler.x += dx;
-            state.activeRuler.y += dy;
+            const origin = state.rulerDragOrigin || {
+                x: state.activeRuler.x,
+                y: state.activeRuler.y,
+                angle: state.activeRuler.angle || 0,
+                mouseX: state.rulerStartPos.x,
+                mouseY: state.rulerStartPos.y,
+            };
+            const rawX = origin.x + (pos.x - origin.mouseX);
+            const rawY = origin.y + (pos.y - origin.mouseY);
+            const rawAngle = origin.angle;
+
+            // Магнитная стыковка инструментов (грань-к-грани с автовыравниванием + скольжение + уголок-к-уголку).
+            // Удержание Alt временно отключает магнит.
+            let docked = null;
+            if (!e.altKey && state.rulers && state.rulers.length > 1) {
+                docked = rulerTools.computeRulerDockSnap(
+                    { ...state.activeRuler, x: rawX, y: rawY, angle: rawAngle },
+                    state.rulers,
+                    state.zoom
+                );
+            }
+
+            if (docked) {
+                state.activeRuler.x = docked.x;
+                state.activeRuler.y = docked.y;
+                state.activeRuler.angle = docked.angle;
+                state.rulerSnapFeedback = docked.feedback;
+                syncRulerSettingsAngle();
+            } else {
+                state.activeRuler.x = rawX;
+                state.activeRuler.y = rawY;
+                state.activeRuler.angle = rawAngle;
+                state.rulerSnapFeedback = null;
+            }
             state.rulerStartPos = pos;
             state.canvas.style.cursor = getHandCursor();
         } else if (state.rulerAction === 'pivot') {
-            const dx = pos.x - state.rulerStartPos.x;
-            const dy = pos.y - state.rulerStartPos.y;
-            
-            // Convert world movement into local horizontal and vertical movement
-            const cos = Math.cos(-state.activeRuler.angle);
-            const sin = Math.sin(-state.activeRuler.angle);
+            const pStart = state.rulerPivotDragStart || {
+                x: state.activeRuler.pivotOffset || 0,
+                y: state.activeRuler.pivotOffsetY || 0,
+                mouseX: state.rulerStartPos.x,
+                mouseY: state.rulerStartPos.y,
+            };
+            const dx = pos.x - pStart.mouseX;
+            const dy = pos.y - pStart.mouseY;
+
+            // Переводим мировое смещение в локальные координаты инструмента
+            const cos = Math.cos(-(state.activeRuler.angle || 0));
+            const sin = Math.sin(-(state.activeRuler.angle || 0));
             const localDx = dx * cos - dy * sin;
             const localDy = dx * sin + dy * cos;
-            
-            let newOffset = (state.activeRuler.pivotOffset || 0) + localDx;
-            let newOffsetY = (state.activeRuler.pivotOffsetY || 0) + localDy;
-            
-            if (state.activeRuler.type === 'protractor') {
-                const radius = state.activeRuler.radius || 200;
-                const scaleFactor = 1 / state.zoom;
-                const baseH = 45;
-                
-                if (newOffset < -radius) newOffset = -radius;
-                if (newOffset > radius) newOffset = radius;
-                if (newOffsetY < -radius) newOffsetY = -radius;
-                if (newOffsetY > baseH) newOffsetY = baseH;
 
-                if (newOffsetY < 0) {
-                    const dist = Math.hypot(newOffset, newOffsetY);
-                    if (dist > radius) {
-                        newOffset = (newOffset / dist) * radius;
-                        newOffsetY = (newOffsetY / dist) * radius;
-                    }
-                }
-            } else {
-                const halfL = state.activeRuler.length / 2;
-                const halfW = state.activeRuler.width / 2;
-                
-                // clamp pivot to body
-                if (newOffset < -halfL) newOffset = -halfL;
-                if (newOffset > halfL) newOffset = halfL;
-                if (newOffsetY < -halfW) newOffsetY = -halfW;
-                if (newOffsetY > halfW) newOffsetY = halfW;
-            }
-            
-            state.activeRuler.pivotOffset = newOffset;
-            state.activeRuler.pivotOffsetY = newOffsetY;
+            const clamped = rulerTools.clampAndSnapPivot(
+                state.activeRuler,
+                pStart.x + localDx,
+                pStart.y + localDy,
+                state.zoom,
+                !e.altKey
+            );
+
+            state.activeRuler.pivotOffset = clamped.x;
+            state.activeRuler.pivotOffsetY = clamped.y;
             state.rulerStartPos = pos;
+            state.rulerSnapFeedback = null;
             updateCursor(state, 'pivot');
+        } else if (state.rulerAction === 'resize') {
+            // Угольник тянется за середину гипотенузы: размер растёт
+            // пропорционально удалению от прямого угла.
+            const dist = Math.hypot(pos.x - state.activeRuler.x, pos.y - state.activeRuler.y);
+            const startDist = state.rulerResizeStartDist || 0;
+            const startSize = state.rulerResizeStartSize || state.activeRuler.size || 0;
+            if (startDist > 0 && startSize > 0) {
+                // С включённым «магнитом» размер прыгает по сантиметрам, иначе по миллиметрам.
+                const step = state.activeRuler.snapEnabled ? rulerTools.MM * 10 : rulerTools.MM;
+                const rawSize = startSize * (dist / startDist);
+                state.activeRuler.size = rulerTools.clampSize(Math.round(rawSize / step) * step);
+            }
+            updateCursor(state, 'resize');
+            syncRulerSettingsSize();
         } else if (state.rulerAction === 'rotate') {
             const cos = Math.cos(state.activeRuler.angle);
             const sin = Math.sin(state.activeRuler.angle);
@@ -1019,10 +1422,25 @@ export function draw(state, callbacks, e) {
 
             const angle = Math.atan2(pos.y - pWorldY, pos.x - pWorldX);
             let newAngle = angle + state.rulerStartAngleOffset;
-            
-            if (state.activeRuler.snapEnabled || e.shiftKey) { 
+            state.rulerSnapFeedback = null;
+
+            if (state.activeRuler.snapEnabled || e.shiftKey) {
                 const snapAngle = (state.activeRuler.snapAngle || 15) * Math.PI / 180;
                 newAngle = Math.round(newAngle / snapAngle) * snapAngle;
+            } else if (!e.altKey && state.rulers && state.rulers.length > 1) {
+                const cosTmp = Math.cos(newAngle);
+                const sinTmp = Math.sin(newAngle);
+                const tmpTool = {
+                    ...state.activeRuler,
+                    angle: newAngle,
+                    x: pWorldX - pivotOffset * cosTmp + pivotOffsetY * sinTmp,
+                    y: pWorldY - pivotOffset * sinTmp - pivotOffsetY * cosTmp,
+                };
+                const rotSnap = rulerTools.computeRulerRotateSnap(tmpTool, state.rulers, state.zoom);
+                if (rotSnap) {
+                    newAngle = rotSnap.angle;
+                    state.rulerSnapFeedback = rotSnap.feedback;
+                }
             }
             state.activeRuler.angle = newAngle;
 
@@ -1039,6 +1457,26 @@ export function draw(state, callbacks, e) {
         return;
     }
 
+    if (state.currentAction === 'pendingTableDrag' && state._pendingTableDrag) {
+        const distPx = Math.hypot(
+            e.clientX - state._pendingTableDrag.clientX,
+            e.clientY - state._pendingTableDrag.clientY
+        );
+        if (distPx < 6) {
+            return;
+        }
+        // Пользователь действительно тянет таблицу — переходим в обычное перетаскивание.
+        state._pendingTableDrag = null;
+        document.querySelectorAll('.floating-toolbar:not(#floating-ruler-toolbar):not(#floating-sticker-toolbar):not(#floating-sticker-link-toolbar)').forEach(tb => tb.classList.remove('visible'));
+        state.currentAction = 'moving';
+        state.canvas.style.cursor = getHandCursor();
+        state.originalLayers = utils.cloneLayersForAction(state.selectedLayers);
+        if (state.tileManager) {
+            state.selectedLayers.forEach(layer => state.tileManager.invalidateLayer(layer, state));
+        }
+        prepareInteractionCache(state);
+    }
+
     if (state.isInteracting) {
         const pos = utils.getMousePos(e, state);
 
@@ -1049,6 +1487,7 @@ export function draw(state, callbacks, e) {
 
         switch (state.currentAction) {
             case 'editingCurve': actions.handleEditCurve(state, pos, e); break;
+            case 'editingLinePoint': actions.handleEditLinePoint(state, pos, e); break;
             case 'movingPivot': actions.handleMovePivot(state, pos); break;
             case 'rotating': actions.handleRotate(state, pos, e); break;
             case 'moving': 
@@ -1093,6 +1532,25 @@ export function draw(state, callbacks, e) {
         drawSelectionBox(state.iCtx, state.selectedLayers, state);
         state.iCtx.restore();
 
+        return;
+    }
+
+    if (state.currentAction === 'scrubbingMechanicsGraph' && state.mechanicsGraphScrub) {
+        const pos = utils.getMousePos(e, state);
+        scrubBoardMechanicsGraph(state, state.mechanicsGraphScrub.layer, pos);
+        return;
+    }
+
+    if (state.currentAction === 'rotatingGeo3d' && state.geo3dRotateDrag) {
+        const drag = state.geo3dRotateDrag;
+        const dx = e.clientX - drag.startX;
+        const dy = e.clientY - drag.startY;
+        // Интуитивное вращение: движение вправо поворачивает переднюю грань вправо
+        drag.layer.yaw = drag.startYaw - dx * 0.011;
+        drag.layer.pitch = Math.max(-1.45, Math.min(1.45, drag.startPitch + dy * 0.011));
+        drag.layer._geo3dCache = null;
+        if (state.tileManager) state.tileManager.invalidateLayer(drag.layer, state);
+        callbacks.redrawCallback();
         return;
     }
 
@@ -1305,7 +1763,7 @@ export function draw(state, callbacks, e) {
                     const subPos = utils.getMousePos(subEvent, state);
                     const layerToErase = hitTest.getLayerForEraser(subPos, state.layers, state.zoom, state.spatialGrid, state.layerBBoxCache, state.activeEraserWidth);
 
-                    if (layerToErase && layerToErase.type !== 'image' && layerToErase.type !== 'pdf' && !state.layersToErase.has(layerToErase)) {
+                    if (layerToErase && !['image', 'pdf', 'plot', 'text', 'formula', 'geo3d', 'code', 'table', 'curtain', 'intervalLine', 'trigCircle', 'graph', 'circuit', 'numberLine', 'coordPlane', 'squaresTable', 'periodicTable', 'chemElement', 'solubilityTable', 'refCard', 'planimetry', 'optics', 'mechanics', 'chemReaction', 'chemOrganic'].includes(layerToErase.type) && !state.layersToErase.has(layerToErase)) {
                         state.layersToErase.add(layerToErase);
                         if (state.tileManager) state.tileManager.invalidateLayer(layerToErase, state);
                         state.didErase = true;
@@ -1331,6 +1789,9 @@ export function draw(state, callbacks, e) {
                         return;
                     } else if (hitPart.part === 'pivot') {
                         updateCursor(state, 'pivot');
+                        return;
+                    } else if (hitPart.part === 'resize') {
+                        updateCursor(state, 'resize');
                         return;
                     } else if (hitPart.part === 'body') {
                         state.canvas.style.cursor = getSelectCursor();
@@ -1367,7 +1828,9 @@ export function draw(state, callbacks, e) {
                     // Pan tool always shows hand cursor regardless of what's under the pointer
                     state.canvas.style.cursor = getHandCursor();
                 } else if (state.activeTool === 'select') {
-                    if (isOverSelectedLayer) {
+                    if (hitTestBoardMechanicsGraph(state.layers, pos)) {
+                        state.canvas.style.cursor = 'ew-resize';
+                    } else if (isOverSelectedLayer) {
                         state.canvas.style.cursor = getSelectCursor();
                     } else if (layerAtPos) {
                         // PDF and image show our select cursor, text shows text cursor
@@ -1391,6 +1854,13 @@ export function stopDrawing(state, callbacks, e) {
         state.activePointers.delete(e.pointerId);
     }
 
+    if (state.snipSession && state.snipSession.dragMode) {
+        state.snipSession.onPointerUp();
+        document.removeEventListener('pointermove', state.onPointerMove);
+        document.removeEventListener('pointerup', state.onPointerUp);
+        return;
+    }
+
     if (state.activeTool === 'laser') {
         state.isDrawing = false;
         state.laserStroke = null;
@@ -1410,9 +1880,21 @@ export function stopDrawing(state, callbacks, e) {
         return;
     }
 
+    if (state.currentAction === 'scrubbingMechanicsGraph') {
+        state.mechanicsGraphScrub = null;
+        state.currentAction = 'none';
+        if (state.canvas) state.canvas.style.cursor = getSelectCursor();
+        document.removeEventListener('pointermove', state.onPointerMove);
+        document.removeEventListener('pointerup', state.onPointerUp);
+        return;
+    }
+
     if (state.activeRuler) {
         state.activeRuler = null;
         state.rulerAction = null;
+        state.rulerSnapFeedback = null;
+        state.rulerDragOrigin = null;
+        state.rulerPivotDragStart = null;
         if (state.saveViewState) state.saveViewState();
         updateCursor(state, null);
         callbacks.redrawCallback();
@@ -1452,6 +1934,23 @@ export function stopDrawing(state, callbacks, e) {
         state.iCtx.clearRect(0, 0, state.interactionCanvas.width, state.interactionCanvas.height);
         state.cacheCtx.setTransform(1, 0, 0, 1, 0, 0);
         state.cacheCtx.clearRect(0, 0, state.cacheCanvas.width, state.cacheCanvas.height);
+
+        // После масштабирования формулы перерисовываем её в новом размере,
+        // чтобы картинка не растягивалась и оставалась чёткой.
+        if (state.currentAction === 'scaling') {
+            const formulas = state.selectedLayers.filter((l) => l && l.type === 'formula');
+            if (formulas.length) {
+                import('./formulaLayer.js?v=1.4.19').then(async (formulaLayer) => {
+                    for (const layer of formulas) {
+                        await formulaLayer.refreshFormulaResolution(layer);
+                    }
+                    if (state.tileManager) {
+                        formulas.forEach((layer) => state.tileManager.invalidateLayer(layer, state));
+                    }
+                    if (state.redraw) state.redraw();
+                }).catch(() => {});
+            }
+        }
     }
 
     if (state.currentAction === 'drawingCurve') {
@@ -1671,6 +2170,30 @@ export function stopDrawing(state, callbacks, e) {
         redrawCallback();
     }
 
+    if (state.currentAction === 'scrubbingMechanicsGraph' && state.mechanicsGraphScrub) {
+        const pos = utils.getMousePos(e, state);
+        scrubBoardMechanicsGraph(state, state.mechanicsGraphScrub.layer, pos);
+        return;
+    }
+
+    if (state.currentAction === 'rotatingGeo3d' && state.geo3dRotateDrag) {
+        const layer = state.geo3dRotateDrag.layer;
+        if (state.originalLayers && state.originalLayers.length > 0 && layer) {
+            const after = utils.cloneLayersForAction([layer]);
+            saveState({ type: 'update', before: state.originalLayers, after });
+            if (state.saveViewState) state.saveViewState();
+        }
+        state.geo3dRotateDrag = null;
+        state.currentAction = 'none';
+        state.originalLayers = [];
+        if (state.canvas) state.canvas.style.cursor = 'grab';
+        document.removeEventListener('pointermove', state.onPointerMove);
+        document.removeEventListener('pointerup', state.onPointerUp);
+        redrawCallback();
+        if (state.updateFloatingToolbar) state.updateFloatingToolbar();
+        return;
+    }
+
     document.removeEventListener('pointermove', state.onPointerMove);
     document.removeEventListener('pointerup', state.onPointerUp);
 
@@ -1699,7 +2222,9 @@ export function stopDrawing(state, callbacks, e) {
         state.lastPanPos = null;
         
         // Set cursor BEFORE redrawCallback to prevent flash of default browser cursor
-        if (state.activeTool === 'pan') {
+        if (state.snipSession) {
+            state.canvas.style.cursor = 'crosshair';
+        } else if (state.activeTool === 'pan') {
             state.canvas.style.cursor = getHandCursor();
         } else if (state.activeTool !== 'eraser') {
             updateCursor(state, null);
@@ -1710,7 +2235,75 @@ export function stopDrawing(state, callbacks, e) {
         redrawCallback();
     }
 
-    const transformActions = ['rotating', 'scaling', 'moving', 'movingPivot', 'editingCurve'];
+    if (state.currentAction === 'pendingTableDrag') {
+        const single = state._pendingTableDrag?.layer || (state.selectedLayers.length === 1 ? state.selectedLayers[0] : null);
+        state._pendingTableDrag = null;
+        state.currentAction = 'none';
+        document.removeEventListener('pointermove', state.onPointerMove);
+        document.removeEventListener('pointerup', state.onPointerUp);
+        const clickPos = utils.getMousePos(e, state);
+        if (single && single.type === 'periodicTable') {
+            import('./chemWidgetsLayer.js?v=1.4.27').then((m) => {
+                const hitZ = m.hitTestPeriodicTableCell(single, clickPos.x, clickPos.y);
+                if (hitZ !== null && hitZ !== single.selectedZ) {
+                    const beforeSnap = utils.cloneLayersForAction([single]);
+                    single.selectedZ = hitZ;
+                    if (state.tileManager) state.tileManager.invalidateLayer(single, state);
+                    saveState({ type: 'update', before: beforeSnap, after: utils.cloneLayersForAction([single]) });
+                    if (state.updateFloatingToolbar) state.updateFloatingToolbar();
+                    redrawCallback();
+                    if (state.saveViewState) state.saveViewState();
+                }
+            }).catch(() => {});
+        } else if (single && single.type === 'solubilityTable') {
+            import('./chemWidgetsLayer.js?v=1.4.27').then((m) => {
+                const hitCell = m.hitTestSolubilityTableCell(single, clickPos.x, clickPos.y);
+                if (hitCell && (hitCell.r !== single.selectedR || hitCell.c !== single.selectedC)) {
+                    const beforeSnap = utils.cloneLayersForAction([single]);
+                    single.selectedR = hitCell.r;
+                    single.selectedC = hitCell.c;
+                    if (state.tileManager) state.tileManager.invalidateLayer(single, state);
+                    saveState({ type: 'update', before: beforeSnap, after: utils.cloneLayersForAction([single]) });
+                    redrawCallback();
+                    if (state.saveViewState) state.saveViewState();
+                }
+            }).catch(() => {});
+        } else if (single && single.type === 'squaresTable') {
+            import('./squaresTableLayer.js?v=1.4.27').then((m) => {
+                const hitN = m.hitTestSquaresTableCell(single, clickPos.x, clickPos.y);
+                if (hitN !== null && hitN !== single.highlightN) {
+                    const beforeSnap = utils.cloneLayersForAction([single]);
+                    single.highlightN = hitN;
+                    if (state.tileManager) state.tileManager.invalidateLayer(single, state);
+                    saveState({ type: 'update', before: beforeSnap, after: utils.cloneLayersForAction([single]) });
+                    redrawCallback();
+                    if (state.saveViewState) state.saveViewState();
+                }
+            }).catch(() => {});
+        } else if (single && single.type === 'refCard') {
+            import('./examReference.js?v=1.4.30').then((m) => {
+                const hitIdx = m.hitTestRefCardItem(single, clickPos.x, clickPos.y);
+                if (hitIdx !== null) {
+                    const nextIdx = (single.highlightIdx === hitIdx) ? -1 : hitIdx;
+                    const beforeSnap = utils.cloneLayersForAction([single]);
+                    single.highlightIdx = nextIdx;
+                    if (state.tileManager) state.tileManager.invalidateLayer(single, state);
+                    saveState({ type: 'update', before: beforeSnap, after: utils.cloneLayersForAction([single]) });
+                    redrawCallback();
+                    if (state.saveViewState) state.saveViewState();
+                }
+            }).catch(() => {});
+        }
+        if (state.updateFloatingToolbar) state.updateFloatingToolbar();
+        try {
+            if (e && e.pointerId !== undefined && e.target && e.target.hasPointerCapture && e.target.hasPointerCapture(e.pointerId)) {
+                e.target.releasePointerCapture(e.pointerId);
+            }
+        } catch (err) { }
+        return;
+    }
+
+    const transformActions = ['rotating', 'scaling', 'moving', 'movingPivot', 'editingCurve', 'editingLinePoint'];
     if (transformActions.includes(state.currentAction)) {
         // ИЗМЕНЕНИЕ: Формируем группу для трансформации, включая дочерние элементы PDF
         state.transformGroup = new Set();
@@ -1793,7 +2386,66 @@ export function stopDrawing(state, callbacks, e) {
             if (state.tileManager) state.transformGroup.forEach(layer => state.tileManager.invalidateLayer(layer, state));
         }
 
-        const dragDistance = Math.hypot(utils.getMousePos(e, state).x - state.dragStartPos.x, utils.getMousePos(e, state).y - state.dragStartPos.y);
+        const endMousePos = utils.getMousePos(e, state);
+        const dragDistance = Math.hypot(endMousePos.x - state.dragStartPos.x, endMousePos.y - state.dragStartPos.y);
+
+        // Одиночный клик (без перетаскивания) по клетке интерактивной таблицы на доске:
+        // мгновенно выбирает элемент / соль / число БЕЗ открытия лишнего меню настроек!
+        if (state.currentAction === 'moving' && dragDistance < 5 / state.zoom && state.selectedLayers.length === 1) {
+            const single = state.selectedLayers[0];
+            if (single.type === 'periodicTable') {
+                import('./chemWidgetsLayer.js?v=1.4.27').then((m) => {
+                    const hitZ = m.hitTestPeriodicTableCell(single, endMousePos.x, endMousePos.y);
+                    if (hitZ !== null && hitZ !== single.selectedZ) {
+                        const beforeSnap = utils.cloneLayersForAction([single]);
+                        single.selectedZ = hitZ;
+                        if (state.tileManager) state.tileManager.invalidateLayer(single, state);
+                        saveState({ type: 'update', before: beforeSnap, after: utils.cloneLayersForAction([single]) });
+                        if (state.updateFloatingToolbar) state.updateFloatingToolbar();
+                        redrawCallback();
+                        if (state.saveViewState) state.saveViewState();
+                    }
+                }).catch(() => {});
+            } else if (single.type === 'solubilityTable') {
+                import('./chemWidgetsLayer.js?v=1.4.27').then((m) => {
+                    const hitCell = m.hitTestSolubilityTableCell(single, endMousePos.x, endMousePos.y);
+                    if (hitCell && (hitCell.r !== single.selectedR || hitCell.c !== single.selectedC)) {
+                        const beforeSnap = utils.cloneLayersForAction([single]);
+                        single.selectedR = hitCell.r;
+                        single.selectedC = hitCell.c;
+                        if (state.tileManager) state.tileManager.invalidateLayer(single, state);
+                        saveState({ type: 'update', before: beforeSnap, after: utils.cloneLayersForAction([single]) });
+                        redrawCallback();
+                        if (state.saveViewState) state.saveViewState();
+                    }
+                }).catch(() => {});
+            } else if (single.type === 'squaresTable') {
+                import('./squaresTableLayer.js?v=1.4.27').then((m) => {
+                    const hitN = m.hitTestSquaresTableCell(single, endMousePos.x, endMousePos.y);
+                    if (hitN !== null && hitN !== single.highlightN) {
+                        const beforeSnap = utils.cloneLayersForAction([single]);
+                        single.highlightN = hitN;
+                        if (state.tileManager) state.tileManager.invalidateLayer(single, state);
+                        saveState({ type: 'update', before: beforeSnap, after: utils.cloneLayersForAction([single]) });
+                        redrawCallback();
+                        if (state.saveViewState) state.saveViewState();
+                    }
+                }).catch(() => {});
+            } else if (single.type === 'refCard') {
+                import('./examReference.js?v=1.4.30').then((m) => {
+                    const hitIdx = m.hitTestRefCardItem(single, endMousePos.x, endMousePos.y);
+                    if (hitIdx !== null) {
+                        const nextIdx = (single.highlightIdx === hitIdx) ? -1 : hitIdx;
+                        const beforeSnap = utils.cloneLayersForAction([single]);
+                        single.highlightIdx = nextIdx;
+                        if (state.tileManager) state.tileManager.invalidateLayer(single, state);
+                        saveState({ type: 'update', before: beforeSnap, after: utils.cloneLayersForAction([single]) });
+                        redrawCallback();
+                        if (state.saveViewState) state.saveViewState();
+                    }
+                }).catch(() => {});
+            }
+        }
 
         if (state.currentAction === 'editingCurve' && dragDistance < 5 / state.zoom) {
         } else {
@@ -2099,7 +2751,23 @@ export function stopDrawing(state, callbacks, e) {
                     state.activeDrawingSticker = null;
                     return;
                 }
-                case 'line': { const line = { type: 'line', x1: finalStart.x, y1: finalStart.y, x2: finalEnd.x, y2: finalEnd.y, ...commonProps }; if (Math.abs(line.x1 - line.x2) > 5 || Math.abs(line.y1 - line.y2) > 5) newLayer = line; break; }
+                case 'line':
+                case 'arrow': {
+                    let endPt = { x: finalEnd.x, y: finalEnd.y };
+                    if (e.shiftKey) {
+                        const dx = endPt.x - finalStart.x;
+                        const dy = endPt.y - finalStart.y;
+                        const len = Math.hypot(dx, dy);
+                        if (len > 0) {
+                            const snapAngle = Math.round(Math.atan2(dy, dx) / (Math.PI / 12)) * (Math.PI / 12);
+                            endPt.x = finalStart.x + len * Math.cos(snapAngle);
+                            endPt.y = finalStart.y + len * Math.sin(snapAngle);
+                        }
+                    }
+                    const seg = { type: state.activeTool, x1: finalStart.x, y1: finalStart.y, x2: endPt.x, y2: endPt.y, ...commonProps };
+                    if (Math.hypot(seg.x2 - seg.x1, seg.y2 - seg.y1) > 5) newLayer = seg;
+                    break;
+                }
             }
             if (newLayer) {
                 utils.bindLayerToParent(state, newLayer);

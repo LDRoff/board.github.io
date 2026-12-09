@@ -1,6 +1,11 @@
 // --- START OF FILE js/utils.js ---
 
-import { getBoundingBox, rotatePoint, getTransformedBoundingBox } from './geometry.js?v=1.2.3';
+import { getBoundingBox, rotatePoint, getTransformedBoundingBox } from './geometry.js?v=1.4.19';
+import * as rulerTools from './rulerTools.js?v=1.4.19';
+import { PAGE_PX_PER_MM } from './pages.js?v=1.4.19';
+import { getRenderProfile } from './performanceConfig.js?v=1.4.20';
+
+const PDF_PT_TO_BOARD_PX = (25.4 / 72) * PAGE_PX_PER_MM;
 
 export const mediaCache = {};
 
@@ -32,7 +37,96 @@ export function getEraserCursorStyle(eraserWidth, zoom, isDarkTheme) {
 /**
  * Создает HTML-изображение для текстового слоя.
  */
+const LEGACY_FONT_MAP = {
+    'arial': "'Roboto', sans-serif",
+    'helvetica': "'Roboto', sans-serif",
+    'verdana': "'Roboto', sans-serif",
+    'tahoma': "'Roboto', sans-serif",
+    'system-ui': "'Roboto', sans-serif",
+    'sans-serif': "'Roboto', sans-serif",
+    'trebuchet ms': "'Montserrat', sans-serif",
+    'georgia': "'Lora', serif",
+    'times new roman': "'Lora', serif",
+    'times': "'Lora', serif",
+    'serif': "'Lora', serif",
+    'courier new': "'Fira Code', monospace",
+    'courier': "'Fira Code', monospace",
+    'monospace': "'Fira Code', monospace",
+    'impact': "'Oswald', sans-serif",
+    'comic sans ms': "'Caveat', cursive",
+    'cursive': "'Caveat', cursive",
+};
+
+export function normalizeTextFonts(layer) {
+    if (!layer || layer.type !== 'text') return layer;
+
+    const firstFamily = (value) => String(value || '').split(',')[0].replace(/['"]/g, '').trim().toLowerCase();
+    const layerFamily = firstFamily(layer.fontFamily);
+    if (LEGACY_FONT_MAP[layerFamily]) {
+        layer.fontFamily = LEGACY_FONT_MAP[layerFamily];
+    }
+
+    if (layer.content && /font-family|<font/i.test(layer.content)) {
+        const div = document.createElement('div');
+        div.innerHTML = layer.content;
+        div.querySelectorAll('[style]').forEach(el => {
+            const family = firstFamily(el.style.fontFamily);
+            if (LEGACY_FONT_MAP[family]) {
+                el.style.fontFamily = LEGACY_FONT_MAP[family];
+            }
+        });
+        div.querySelectorAll('font[face]').forEach(el => {
+            const family = firstFamily(el.getAttribute('face'));
+            if (LEGACY_FONT_MAP[family]) {
+                el.setAttribute('face', LEGACY_FONT_MAP[family]);
+            }
+        });
+        layer.content = div.innerHTML;
+    }
+
+    return layer;
+}
+
+// Формулы в тексте раньше были редактируемыми и имели фиксированный кегль.
+// Делаем их неделимыми (править — только в редакторе) и, если нужно,
+// переводим размер на 1em, чтобы он наследовался от текста.
+export function migrateInlineFormulaSizes(content, { resize = true } = {}) {
+    if (!content || content.indexOf('data-math') === -1) return content;
+    try {
+        const div = document.createElement('div');
+        div.innerHTML = content;
+        let changed = false;
+
+        div.querySelectorAll('[data-math]').forEach((span) => {
+            if (span.getAttribute('contenteditable') !== 'false') {
+                span.setAttribute('contenteditable', 'false');
+                changed = true;
+            }
+            span.querySelectorAll('[data-row]').forEach((row) => {
+                if (row.hasAttribute('contenteditable')) {
+                    row.removeAttribute('contenteditable');
+                    changed = true;
+                }
+            });
+            const root = span.querySelector('[data-math-root]');
+            if (resize && root && root.style.fontSize !== '1em') {
+                root.style.fontSize = '1em';
+                changed = true;
+            }
+        });
+
+        return changed ? div.innerHTML : content;
+    } catch (e) {
+        return content;
+    }
+}
+
 export function createTextImage(layer, skipFonts = false, lineHeight = 1.2) {
+    normalizeTextFonts(layer);
+    if (layer.content && layer.content.indexOf('data-math') !== -1) {
+        // При отрисовке только снимаем редактируемость, размер не трогаем.
+        layer.content = migrateInlineFormulaSizes(layer.content, { resize: false });
+    }
     window.__localFontsCssByFamily = window.__localFontsCssByFamily || {};
     return new Promise((resolve) => {
         (async () => {
@@ -366,6 +460,7 @@ export async function rehydrateLayers(layers) {
     if (!layers) return [];
 
     const textLayersToRender = [];
+    const formulaLayersToRender = [];
 
     for (const layer of layers) {
         if (layer.type === 'image') {
@@ -423,8 +518,18 @@ export async function rehydrateLayers(layers) {
                 await new Promise(r => requestAnimationFrame(r));
             }
         } else if (layer.type === 'text') {
+            normalizeTextFonts(layer);
+            // Формулы внутри текста раньше хранились с фиксированным кеглем —
+            // переводим их на «1em», чтобы они жили в размере текста слоя.
+            if (layer.content && layer.content.indexOf('data-math') !== -1) {
+                layer.content = migrateInlineFormulaSizes(layer.content);
+            }
             if (!layer.cachedImage && layer.content) {
                 textLayersToRender.push(layer);
+            }
+        } else if (layer.type === 'formula') {
+            if (!layer.cachedImage && layer.math) {
+                formulaLayersToRender.push(layer);
             }
         }
     }
@@ -446,6 +551,20 @@ export async function rehydrateLayers(layers) {
         ]);
     }
 
+    if (formulaLayersToRender.length > 0) {
+        try {
+            const { renderFormulaImage } = await import('./formulaLayer.js?v=1.4.19');
+            await Promise.race([
+                Promise.all(formulaLayersToRender.map(async layer => {
+                    try {
+                        layer.cachedImage = await renderFormulaImage(layer);
+                    } catch (e) { /* слой останется с fallback-отрисовкой */ }
+                })),
+                new Promise(resolve => setTimeout(resolve, 5000))
+            ]);
+        } catch (e) {}
+    }
+
     return layers;
 }
 
@@ -457,6 +576,10 @@ export function serializeLayers(layers) {
         delete newLayer.pdfDoc;
         delete newLayer.renderedPages;
         delete newLayer.cachedImage;
+        delete newLayer._plotCache;
+        delete newLayer._geo3dCache;
+        delete newLayer._codeCache;
+        delete newLayer._isRunning;
 
         return newLayer;
     });
@@ -469,6 +592,12 @@ export function cloneLayersForAction(layers) {
         if (safe.pdfDoc) delete safe.pdfDoc;
         if (safe.renderedPages) delete safe.renderedPages;
         if (safe.cachedImage) delete safe.cachedImage;
+        if (safe._plotCache) delete safe._plotCache;
+        if (safe._geo3dCache) delete safe._geo3dCache;
+        if (safe._codeCache) delete safe._codeCache;
+        if (safe._isRunning) delete safe._isRunning;
+        if (safe.isGeneratingImage) delete safe.isGeneratingImage;
+        if (safe.isGeneratingFormula) delete safe.isGeneratingFormula;
         if ('isEditing' in safe) delete safe.isEditing; // ИЗМЕНЕНИЕ: предотвращает зависание слоев в невидимом состоянии
         
         // Do not structuredClone massive base64 strings to save memory and CPU
@@ -498,7 +627,7 @@ export function cloneLayersForAction(layers) {
                 }
                 if (original.fileData) clonedLayer.fileData = original.fileData;
             }
-            if (original.type === 'text' && original.cachedImage) {
+            if ((original.type === 'text' || original.type === 'formula') && original.cachedImage) {
                 clonedLayer.cachedImage = original.cachedImage;
             }
             if (original._parentRef) {
@@ -576,11 +705,25 @@ export function snapToRulers(pos, rulers, zoom) {
                     savedSin = Math.sin(ruler.angle);
                 }
             }
+        } else if (rulerTools.isTriangleRuler(ruler)) {
+            // Угольник: прилипаем к любому из трёх рёбер.
+            const edges = rulerTools.getTriangleEdgesLocal(ruler);
+            for (const edge of edges) {
+                const cp = rulerTools.closestPointOnSegment(localX, localY, edge.ax, edge.ay, edge.bx, edge.by);
+                const dist = Math.hypot(localX - cp.x, localY - cp.y);
+                if (dist < SNAP_THRESHOLD && dist < minDistance) {
+                    minDistance = dist;
+                    closestRuler = ruler;
+                    snappedLocalX = cp.x;
+                    snappedLocalY = cp.y;
+                    savedCos = Math.cos(ruler.angle);
+                    savedSin = Math.sin(ruler.angle);
+                }
+            }
         } else {
             // Straight ruler logic
             const halfL = ruler.length / 2;
             const halfW = ruler.width / 2;
-            
             if (localX < -halfL || localX > halfL) continue;
             
             const distTop = Math.abs(localY - (-halfW));
@@ -625,19 +768,19 @@ export function getMousePos(e, state) {
     };
 }
 
-// Максимальное количество закешированных страниц PDF в памяти
-const MAX_CACHED_PDF_PAGES = 3;
+// Лимит кэша PDF страниц управляется через performanceConfig.js
 
 export async function renderPdfPageToCanvas(layer, pageNum) {
     if (!layer.pdfDoc) return;
     try {
+        const profile = getRenderProfile();
         const page = await layer.pdfDoc.getPage(pageNum);
 
         const unscaledViewport = page.getViewport({ scale: 1 });
-        let scale = (layer.width / unscaledViewport.width) * 1.0;
-        
-        // Ограничиваем максимальный размер канваса для PDF
-        const MAX_DIMENSION = 2048;
+        // Качество рендера PDF зависит от профиля производительности (Настройки → Производительность)
+        let scale = (layer.width / unscaledViewport.width) * profile.pdfOversample;
+
+        const MAX_DIMENSION = profile.pdfMaxDim;
         if (unscaledViewport.width * scale > MAX_DIMENSION || unscaledViewport.height * scale > MAX_DIMENSION) {
             const ratio = Math.min(MAX_DIMENSION / unscaledViewport.width, MAX_DIMENSION / unscaledViewport.height);
             scale = ratio;
@@ -655,9 +798,10 @@ export async function renderPdfPageToCanvas(layer, pageNum) {
         layer.renderedPages.set(pageNum, canvas);
 
         // --- LRU-кеш: удаляем самые старые страницы, если их больше лимита ---
-        if (layer.renderedPages.size > MAX_CACHED_PDF_PAGES) {
+        const maxPages = profile.maxPdfCachePages || 3;
+        if (layer.renderedPages.size > maxPages) {
             const keysIter = layer.renderedPages.keys();
-            while (layer.renderedPages.size > MAX_CACHED_PDF_PAGES) {
+            while (layer.renderedPages.size > maxPages) {
                 const oldKey = keysIter.next().value;
                 if (oldKey === undefined) break; // итератор исчерпан — защита от вечного цикла
                 if (oldKey === pageNum) continue; // не удаляем только что отрендеренную
@@ -699,17 +843,21 @@ export function processImageFile(file, position, canvasState, redrawCallback, sa
         let height = originalImg.naturalHeight;
 
         const dpr = window.devicePixelRatio || 1;
-        const viewportW = (canvasState.canvas.width / dpr) / canvasState.zoom;
-        const viewportH = (canvasState.canvas.height / dpr) / canvasState.zoom;
-        const maxW = viewportW * 0.8;
-        const maxH = viewportH * 0.8;
+        // Ориентируемся на реальный размер на доске (соразмерно листу A4), а не на ширину/масштаб текущего экрана.
+        const maxWorldW = 1000;
+        const maxWorldH = 1350;
+        const minWorldSide = 450;
 
         let imgW = width;
         let imgH = height;
-        if (imgW > maxW || imgH > maxH) {
-            const ratio = Math.min(maxW / imgW, maxH / imgH);
+        if (imgW > maxWorldW || imgH > maxWorldH) {
+            const ratio = Math.min(maxWorldW / imgW, maxWorldH / imgH);
             imgW = Math.round(imgW * ratio);
             imgH = Math.round(imgH * ratio);
+        } else if (width > 0 && height > 0 && Math.max(imgW, imgH) < minWorldSide) {
+            const upRatio = Math.min(minWorldSide / Math.max(imgW, imgH), 2);
+            imgW = Math.round(imgW * upRatio);
+            imgH = Math.round(imgH * upRatio);
         }
 
         const centerX = ((canvasState.canvas.width / dpr) / 2 - canvasState.panX) / canvasState.zoom;
@@ -835,20 +983,17 @@ export function processPdfFile(file, position, canvasState, redrawCallback, save
 
             const initialViewport = firstPage.getViewport({ scale: 1.0 });
 
-            // Scale to fit within 80% of visible viewport in world coordinates
+            // Переводим физический размер PDF (pt = 1/72 дюйма) в масштаб доски (4.8 px/мм):
+            // A4 PDF встаёт точно как лист A4 на доске, A5 — как A5, Letter — как Letter и т.д.
             const dpr = window.devicePixelRatio || 1;
-            const viewportW = (canvasState.canvas.width / dpr) / canvasState.zoom;
-            const viewportH = (canvasState.canvas.height / dpr) / canvasState.zoom;
-            const maxWidth = viewportW * 0.8;
-            const maxHeight = viewportH * 0.8;
+            const MAX_INSERT_PDF_SIDE = 2000;
+            let newWidth = Math.round(initialViewport.width * PDF_PT_TO_BOARD_PX);
+            let newHeight = Math.round(initialViewport.height * PDF_PT_TO_BOARD_PX);
 
-            let newWidth = initialViewport.width;
-            let newHeight = initialViewport.height;
-
-            if (newWidth > maxWidth || newHeight > maxHeight) {
-                const ratio = Math.min(maxWidth / newWidth, maxHeight / newHeight);
-                newWidth *= ratio;
-                newHeight *= ratio;
+            if (newWidth > MAX_INSERT_PDF_SIDE || newHeight > MAX_INSERT_PDF_SIDE) {
+                const clampRatio = Math.min(MAX_INSERT_PDF_SIDE / newWidth, MAX_INSERT_PDF_SIDE / newHeight);
+                newWidth = Math.round(newWidth * clampRatio);
+                newHeight = Math.round(newHeight * clampRatio);
             }
 
             // Center on screen

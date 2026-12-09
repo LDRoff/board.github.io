@@ -1,9 +1,36 @@
 // --- START OF FILE js/toolbar.js ---
 
-import { pasteFromClipboard } from './events.js?v=1.2.3';
-import * as utils from './utils.js?v=1.2.3';
-import * as geo from './geometry.js?v=1.2.3';
-import { updateCursor, getHandCursor } from './ui.js?v=1.2.3';
+import { pasteFromClipboard } from './events.js?v=1.4.19';
+import * as utils from './utils.js?v=1.4.19';
+import * as geo from './geometry.js?v=1.4.19';
+import { updateCursor, getHandCursor } from './ui.js?v=1.4.19';
+import * as rulerTools from './rulerTools.js?v=1.4.19';
+import { openNewFormulaDialog } from './formulaLayer.js?v=1.4.19';
+import { openPlotEditor } from './plotLayer.js?v=1.4.19';
+import { openGeo3dEditor } from './geo3dLayer.js?v=1.4.20';
+import { openCodeEditor } from './codeLayer.js?v=1.4.27';
+import { registerCatalogTool, openToolsCatalog } from './toolsCatalog.js?v=1.4.21';
+import { openNewTable } from './tableLayer.js?v=1.4.21';
+import { createCurtainLayer, addCurtainToBoard } from './curtainLayer.js?v=1.4.21';
+import { openLessonTimer } from './lessonTimer.js?v=1.4.21';
+import { openLessonCalculator } from './lessonCalculator.js?v=1.4.21';
+import { openTemplatesLibrary } from './templatesLibrary.js?v=1.4.21';
+import { openNewIntervalLine } from './intervalLineLayer.js?v=1.4.22';
+import { openNewTrigCircle } from './trigCircleLayer.js?v=1.4.22';
+import { openGraphEditor } from './graphLayer.js?v=1.4.23';
+import { openRadixConverter } from './radixConverter.js?v=1.4.23';
+import { openCircuitEditor } from './circuitLayer.js?v=1.4.27';
+import { openChemistryTools } from './chemistryTools.js?v=1.4.27';
+import { openNewNumberLine } from './numberLineLayer.js?v=1.4.26';
+import { openNewCoordPlane } from './coordPlaneLayer.js?v=1.4.26';
+import { openNewSquaresTable } from './squaresTableLayer.js?v=1.4.27';
+import { addPeriodicTableToBoard } from './chemWidgetsLayer.js?v=1.4.27';
+import { openExamReference } from './examReference.js?v=1.4.30';
+import { openPlanimetryEditor } from './planimetryLayer.js?v=1.4.33';
+import { openOpticsEditor } from './opticsLayer.js?v=1.4.35';
+import { openMechanicsEditor } from './mechanicsLayer.js?v=1.4.40';
+import { openChemReactionEditor } from './chemReactionLayer.js?v=1.4.41';
+import { openChemOrganicEditor } from './chemOrganicLayer.js?v=1.4.41';
 
 export function initializeToolbar(canvasState, redrawCallback, updateToolbarCallback, handlers) {
     const toolbarWrapper = document.getElementById('toolbarWrapper');
@@ -29,6 +56,8 @@ export function initializeToolbar(canvasState, redrawCallback, updateToolbarCall
 
     const addRulerBtn = document.getElementById('addRulerBtn');
     const addProtractorBtn = document.getElementById('addProtractorBtn');
+    const addTriangle45Btn = document.getElementById('addTriangle45Btn');
+    const addTriangle30Btn = document.getElementById('addTriangle30Btn');
 
     const zoomControls = document.getElementById('zoomControls');
 
@@ -105,6 +134,9 @@ export function initializeToolbar(canvasState, redrawCallback, updateToolbarCall
     }
 
     function cancelInProgressActions() {
+        if (canvasState.snipSession) {
+            import('./pdfSnipTool.js?v=1.4.30').then(m => m.cancelBoardSnipMode(canvasState)).catch(() => {});
+        }
         const multiStepActions = [
             'drawingCurve', 'drawingParallelogramSlant', 'drawingTriangleApex', 'drawingParallelepipedDepth',
             'drawingPyramidApex', 'drawingTrapezoidP3', 'drawingTrapezoidP4',
@@ -142,11 +174,80 @@ export function initializeToolbar(canvasState, redrawCallback, updateToolbarCall
         }
     }
 
+    function resetSubtoolMenuPosition(container) {
+        const menu = container?.querySelector('.tool-options, .sub-toolbar-dropdown');
+        if (!menu) return;
+        menu.style.marginTop = '';
+        menu.style.marginBottom = '';
+        menu.style.marginLeft = '';
+        menu.style.maxHeight = '';
+    }
+
+    function clampSubtoolMenuToViewport(container) {
+        const menu = container?.querySelector('.tool-options, .sub-toolbar-dropdown');
+        if (!menu) return;
+
+        resetSubtoolMenuPosition(container);
+
+        const margin = 12;
+        const maxViewportH = Math.max(120, window.innerHeight - margin * 2);
+        const isMobileLayout = window.innerWidth <= 768 || document.body.classList.contains('force-mobile-ui');
+        let rect = menu.getBoundingClientRect();
+
+        if (rect.height > maxViewportH) {
+            menu.style.maxHeight = `${maxViewportH}px`;
+            rect = menu.getBoundingClientRect();
+        }
+
+        if (isMobileLayout) {
+            const availableAbove = rect.bottom - margin;
+            if (rect.height > availableAbove && availableAbove >= 120) {
+                menu.style.maxHeight = `${availableAbove}px`;
+                rect = menu.getBoundingClientRect();
+            }
+            let shiftY = 0;
+            if (rect.top < margin) {
+                shiftY = margin - rect.top;
+            } else if (rect.bottom > window.innerHeight - margin) {
+                shiftY = (window.innerHeight - margin) - rect.bottom;
+            }
+            if (shiftY !== 0) {
+                menu.style.marginBottom = `${-shiftY}px`;
+            }
+        } else {
+            let shiftY = 0;
+            if (rect.bottom > window.innerHeight - margin) {
+                shiftY = (window.innerHeight - margin) - rect.bottom;
+            }
+            if (rect.top + shiftY < margin) {
+                shiftY = margin - rect.top;
+            }
+            if (shiftY !== 0) {
+                menu.style.marginTop = `${shiftY}px`;
+            }
+        }
+
+        rect = menu.getBoundingClientRect();
+        let shiftX = 0;
+        if (rect.left < margin) {
+            shiftX = margin - rect.left;
+        } else if (rect.right > window.innerWidth - margin) {
+            shiftX = (window.innerWidth - margin) - rect.right;
+        }
+        if (shiftX !== 0) {
+            menu.style.marginLeft = `${shiftX}px`;
+        }
+    }
+
     function toggleDropdown(container) {
         const wasActive = container.classList.contains('active');
-        allSubtoolContainers.forEach(c => c.classList.remove('active'));
+        allSubtoolContainers.forEach(c => {
+            c.classList.remove('active');
+            resetSubtoolMenuPosition(c);
+        });
         if (!wasActive) {
             container.classList.add('active');
+            clampSubtoolMenuToViewport(container);
         }
     }
 
@@ -238,6 +339,454 @@ export function initializeToolbar(canvasState, redrawCallback, updateToolbarCall
             
             if (addFileToolContainer) {
                 addFileToolContainer.classList.remove('active');
+            }
+        });
+    }
+
+    // Угольники с фиксированными углами: тот же путь, что у линейки и транспортира.
+    const addTriangleTool = (btn, type) => {
+        if (!btn) return;
+        btn.addEventListener('click', (e) => {
+            e.preventDefault();
+            cancelInProgressActions();
+
+            // Ставим в центр видимой области.
+            const dpr = window.devicePixelRatio || 1;
+            const viewW = (canvasState.canvas.width / dpr) / canvasState.zoom;
+            const viewH = (canvasState.canvas.height / dpr) / canvasState.zoom;
+            const x = ((canvasState.canvas.width / dpr) / 2 - canvasState.panX) / canvasState.zoom;
+            const y = ((canvasState.canvas.height / dpr) / 2 - canvasState.panY) / canvasState.zoom;
+
+            // На телефоне инструмент не должен оказаться больше экрана.
+            const size = rulerTools.pickDefaultSize(Math.min(viewW, viewH) * 0.62);
+
+            canvasState.rulers.push(rulerTools.createTriangleRuler(type, x, y, size));
+
+            if (canvasState.saveViewState) canvasState.saveViewState();
+
+            redrawCallback();
+
+            if (addFileToolContainer) {
+                addFileToolContainer.classList.remove('active');
+            }
+        });
+    };
+    addTriangleTool(addTriangle45Btn, rulerTools.TRIANGLE45);
+    addTriangleTool(addTriangle30Btn, rulerTools.TRIANGLE30);
+
+    // --- Единый Каталог инструментов и виджетов (вкладки по предметам, Избранное, поиск) ---
+    const getViewportCenter = () => {
+        const dpr = window.devicePixelRatio || 1;
+        return {
+            x: ((canvasState.canvas.width / dpr) / 2 - canvasState.panX) / canvasState.zoom,
+            y: ((canvasState.canvas.height / dpr) / 2 - canvasState.panY) / canvasState.zoom,
+            viewW: (canvasState.canvas.width / dpr) / canvasState.zoom,
+            viewH: (canvasState.canvas.height / dpr) / canvasState.zoom,
+        };
+    };
+
+    const spawnRuler = (factory) => {
+        cancelInProgressActions();
+        const vc = getViewportCenter();
+        canvasState.rulers.push(factory(vc));
+        if (canvasState.saveViewState) canvasState.saveViewState();
+        redrawCallback();
+    };
+
+    registerCatalogTool({
+        id: 'formula',
+        name: 'Формула',
+        desc: 'Математические выражения, дроби, корни, интегралы',
+        category: 'math',
+        categories: ['math', 'science'],
+        icon: 'icons_bord/icon-formula.webp',
+        shortcut: 'F',
+        keywords: ['формула', 'математика', 'latex', 'дробь', 'уравнение', 'formula', 'math'],
+        action: () => { cancelInProgressActions(); openNewFormulaDialog(canvasState, getViewportCenter()); },
+    });
+
+    registerCatalogTool({
+        id: 'plot',
+        name: 'График функции',
+        desc: 'Построение y = f(x), корни и точки пересечения',
+        category: 'math',
+        categories: ['math', 'science'],
+        icon: 'icons_bord/icon-graph.webp',
+        shortcut: 'G',
+        keywords: ['график', 'функция', 'координаты', 'парабола', 'синус', 'plot', 'graph'],
+        action: () => { cancelInProgressActions(); openPlotEditor(canvasState, null, getViewportCenter()); },
+    });
+
+    registerCatalogTool({
+        id: 'geo3d',
+        name: '3D-геометрия и сечения',
+        desc: '15 объёмных фигур, секущие плоскости, размеры и вращение на доске',
+        category: 'math',
+        icon: 'icons_bord/icon-3D.webp',
+        keywords: ['3d', 'стереометрия', 'сечение', 'куб', 'пирамида', 'призма', 'цилиндр', 'конус', 'шар'],
+        action: () => { cancelInProgressActions(); openGeo3dEditor(canvasState, null, getViewportCenter()); },
+    });
+
+    registerCatalogTool({
+        id: 'code',
+        name: 'Редактор кода',
+        desc: 'Python 3, JavaScript, HTML/CSS в песочнице + подсветка C++, Pascal, SQL',
+        category: 'cs',
+        icon: 'icons_bord/icon-code.png',
+        keywords: ['код', 'программа', 'python', 'питон', 'js', 'javascript', 'html', 'css', 'c++', 'pascal', 'sql', 'егэ', 'информатика'],
+        action: () => { cancelInProgressActions(); openCodeEditor(canvasState, null, getViewportCenter()); },
+    });
+
+    registerCatalogTool({
+        id: 'ruler',
+        name: 'Линейка',
+        desc: 'Измерение и черчение ровных отрезков с прилипанием',
+        category: 'math',
+        categories: ['math', 'science'],
+        icon: 'icons_bord/icon-lineyka.webp',
+        keywords: ['линейка', 'сантиметры', 'ruler', 'чертёж'],
+        action: () => spawnRuler((vc) => rulerTools.createRuler(vc.x, vc.y, 400)),
+    });
+
+    registerCatalogTool({
+        id: 'protractor',
+        name: 'Транспортир',
+        desc: 'Измерение и построение углов на чертеже',
+        category: 'math',
+        categories: ['math', 'science'],
+        icon: 'icons_bord/icon-transportir.webp',
+        keywords: ['транспортир', 'угол', 'градусы', 'protractor'],
+        action: () => spawnRuler((vc) => rulerTools.createProtractor(vc.x, vc.y, 200)),
+    });
+
+    registerCatalogTool({
+        id: 'triangle45',
+        name: 'Угольник 45°',
+        desc: 'Прямоугольный равнобедренный угольник 45–45–90',
+        category: 'math',
+        icon: 'icons_bord/icon-ugolnik45.webp',
+        keywords: ['угольник', '45', 'треугольник', 'перпендикуляр'],
+        action: () => spawnRuler((vc) => rulerTools.createTriangleRuler(rulerTools.TRIANGLE45, vc.x, vc.y, rulerTools.pickDefaultSize(Math.min(vc.viewW, vc.viewH) * 0.62))),
+    });
+
+    registerCatalogTool({
+        id: 'triangle30',
+        name: 'Угольник 30°/60°',
+        desc: 'Прямоугольный угольник 30–60–90',
+        category: 'math',
+        icon: 'icons_bord/icon-ugolnik30.webp',
+        keywords: ['угольник', '30', '60', 'треугольник'],
+        action: () => spawnRuler((vc) => rulerTools.createTriangleRuler(rulerTools.TRIANGLE30, vc.x, vc.y, rulerTools.pickDefaultSize(Math.min(vc.viewW, vc.viewH) * 0.62))),
+    });
+
+    registerCatalogTool({
+        id: 'intervalLine',
+        name: 'Метод интервалов',
+        desc: 'Числовая прямая: точки ●/○, петельки кратности, знаки +/−, штриховка и ответ',
+        category: 'math',
+        icon: 'icons_bord/icon-intervals.png',
+        keywords: ['интервалы', 'метод интервалов', 'числовая прямая', 'неравенство', 'одз', 'штриховка', 'егэ'],
+        action: () => { cancelInProgressActions(); openNewIntervalLine(canvasState, getViewportCenter()); },
+    });
+
+    registerCatalogTool({
+        id: 'trigCircle',
+        name: 'Тригонометрический круг',
+        desc: 'Единичная окружность, sin/cos/tg, проекции и отбор корней на дуге (ЕГЭ №13)',
+        category: 'math',
+        icon: 'icons_bord/icon-trig.png',
+        keywords: ['тригонометрия', 'тригонометрический круг', 'окружность', 'sin', 'cos', 'отбор корней', 'дуга', 'егэ'],
+        action: () => { cancelInProgressActions(); openNewTrigCircle(canvasState, getViewportCenter()); },
+    });
+
+    registerCatalogTool({
+        id: 'graph',
+        name: 'Конструктор графов',
+        desc: 'Орграфы, веса, автоподсчёт путей (ЕГЭ №13), алгоритм Дейкстры и степени вершин',
+        category: 'cs',
+        categories: ['cs', 'math'],
+        icon: 'icons_bord/icon-graph.png',
+        keywords: ['граф', 'дороги', 'пути', 'дейкстра', 'дерево', 'егэ', '13', 'информатика', 'graph'],
+        action: () => { cancelInProgressActions(); openGraphEditor(canvasState, null, getViewportCenter()); },
+    });
+
+    registerCatalogTool({
+        id: 'radix',
+        name: 'Системы счисления',
+        desc: 'Перевод 2/8/10/16/N (2–36), пошаговое деление, степени ЕГЭ №14 и биты',
+        category: 'cs',
+        icon: 'icons_bord/icon-radix.png',
+        keywords: ['системы счисления', 'двоичная', 'шестнадцатеричная', 'перевод', 'биты', 'егэ', '14', 'radix', 'bin', 'hex'],
+        action: () => openRadixConverter(canvasState),
+    });
+
+    registerCatalogTool({
+        id: 'optics',
+        name: 'Оптика: тонкие линзы',
+        desc: 'Собирающая и рассеивающая линзы, 3 главных луча, формула тонкой линзы и живое перетаскивание предмета/фокуса',
+        category: 'science',
+        icon: 'icons_bord/icon-optics.png',
+        keywords: ['физика', 'оптика', 'линза', 'собирающая', 'рассеивающая', 'лучи', 'фокус', 'диоптрии', 'огэ', 'егэ', 'optics'],
+        action: () => { cancelInProgressActions(); openOpticsEditor(canvasState, null, getViewportCenter()); },
+    });
+
+    registerCatalogTool({
+        id: 'mechanics',
+        name: 'Конструктор механики',
+        desc: 'Свободная сборка любых схем (грузы, склоны, пружины, блоки, нити, силы F) с физическим расчётом и симуляцией + Баллистика, Рычаг, Окружность',
+        category: 'science',
+        icon: 'icons_bord/icon-mechanics.png',
+        keywords: ['физика', 'механика', 'наклонная плоскость', 'силы', 'трение', 'ньютон', 'векторы', 'ускорение', 'проекции', 'огэ', 'егэ', 'mechanics'],
+        action: () => { cancelInProgressActions(); openMechanicsEditor(canvasState, null, getViewportCenter()); },
+    });
+
+    registerCatalogTool({
+        id: 'circuit',
+        name: 'Электрические схемы',
+        desc: 'Конструктор цепей по ГОСТ (R, U, лампа, ключ, A, V) и расчёт по закону Ома',
+        category: 'science',
+        icon: 'icons_bord/icon-circuit.png',
+        keywords: ['физика', 'электричество', 'цепь', 'схема', 'резистор', 'лампа', 'ом', 'ток', 'напряжение', 'гост', 'circuit'],
+        action: () => { cancelInProgressActions(); openCircuitEditor(canvasState, null, getViewportCenter()); },
+    });
+
+    registerCatalogTool({
+        id: 'chemistry',
+        name: 'Химический справочник',
+        desc: 'Таблица Менделеева (118 эл.), строение атома, степени окисления, молярная масса M и растворимость',
+        category: 'science',
+        icon: 'icons_bord/icon-chemistry.png',
+        keywords: ['химия', 'менделеев', 'таблица', 'элементы', 'молярная масса', 'растворимость', 'осадок', 'справочник', 'chemistry'],
+        action: () => openChemistryTools(canvasState, 'periodic'),
+    });
+
+    registerCatalogTool({
+        id: 'periodicBoard',
+        name: 'Таблица Менделеева',
+        desc: 'Интерактивная таблица прямо на доске: 2× клик по элементу, фильтры и вынос карточки с атомом Бора',
+        category: 'science',
+        icon: 'icons_bord/icon-chemistry.png',
+        keywords: ['менделеев', 'периодическая', 'химия', 'элемент', 'атом', 'доска', 'periodic'],
+        action: () => { cancelInProgressActions(); addPeriodicTableToBoard(canvasState, { selectedZ: 26, ...getViewportCenter() }); },
+    });
+
+    registerCatalogTool({
+        id: 'chemReaction',
+        name: 'Уравниватель реакций и ОВР',
+        desc: 'Автоматическое уравнивание, степени окисления, электронный баланс (ЕГЭ №29 / ОГЭ №20) и режим задания',
+        category: 'science',
+        icon: 'icons_bord/icon-chem-balance.png',
+        keywords: ['химия', 'уравниватель', 'овр', 'баланс', 'электронный баланс', 'реакция', 'степени окисления', 'окислитель', 'восстановитель', 'егэ', 'огэ'],
+        action: () => { cancelInProgressActions(); openChemReactionEditor(canvasState, null, getViewportCenter()); },
+    });
+
+    registerCatalogTool({
+        id: 'chemOrganic',
+        name: 'Органические формулы',
+        desc: 'Конструктор структурных формул: цепи, бензол, циклы, -OH/-COOH/-NH₂, 3 стиля (CH₃ / скелет / H) и молярная масса',
+        category: 'science',
+        icon: 'icons_bord/icon-chem-organic.png',
+        keywords: ['химия', 'органика', 'органическая', 'формула', 'бензол', 'цикл', 'спирт', 'кислота', 'углеводород', 'скелетная', 'структурная', 'егэ'],
+        action: () => { cancelInProgressActions(); openChemOrganicEditor(canvasState, null, getViewportCenter()); },
+    });
+
+    registerCatalogTool({
+        id: 'numberLine',
+        name: 'Координатная прямая',
+        desc: 'Простая числовая прямая со шкалой, дробями, точками A(x), дугами-скачками (+/−) и серединой',
+        category: 'math',
+        icon: 'icons_bord/icon-numberline.png',
+        keywords: ['координатная прямая', 'числовая прямая', 'шкала', 'луч', 'скачки', 'дроби', 'середина', 'numberline'],
+        action: () => { cancelInProgressActions(); openNewNumberLine(canvasState, getViewportCenter()); },
+    });
+
+    registerCatalogTool({
+        id: 'coordPlane',
+        name: 'Координатная плоскость 2D / 3D',
+        desc: 'Оси X, Y и пространство X, Y, Z с сеткой, точками, проекциями, векторами и вращением 3D',
+        category: 'math',
+        categories: ['math', 'science'],
+        icon: 'icons_bord/icon-coordplane.png',
+        keywords: ['координатная плоскость', 'оси', 'xy', 'xyz', '3d', 'декартова', 'вектор', 'проекции', 'четверти'],
+        action: () => { cancelInProgressActions(); openNewCoordPlane(canvasState, getViewportCenter()); },
+    });
+
+    registerCatalogTool({
+        id: 'squaresTable',
+        name: 'Таблица квадратов',
+        desc: 'Таблица квадратов (10–99 / 0–99) прямо на доске с живой подсветкой n² и обратным поиском √k',
+        category: 'math',
+        icon: 'icons_bord/icon-squares.png',
+        keywords: ['таблица квадратов', 'квадраты', 'корень', 'огэ', 'егэ', 'алгебра', 'squares'],
+        action: () => { cancelInProgressActions(); openNewSquaresTable(canvasState, getViewportCenter()); },
+    });
+
+    registerCatalogTool({
+        id: 'planimetry',
+        name: 'Планиметрия 2D',
+        desc: 'Интерактивный конструктор чертежей ОГЭ/ЕГЭ: штрихи |, ||, дуги углов, 90°, высоты, медианы, биссектрисы, вписанная и описанная окружности',
+        category: 'math',
+        icon: 'icons_bord/icon-planimetry.png',
+        keywords: ['планиметрия', 'геометрия', '2d', 'треугольник', 'окружность', 'высота', 'медиана', 'биссектриса', 'штрихи', 'углы', 'трапеция', 'ромб', 'огэ', 'егэ'],
+        action: () => { cancelInProgressActions(); openPlanimetryEditor(canvasState, null, getViewportCenter()); },
+    });
+
+    registerCatalogTool({
+        id: 'examReference',
+        name: 'Справочник ОГЭ / ЕГЭ (ФИПИ)',
+        desc: 'Официальные справочные материалы ФИПИ: математика (с чертежами), физика, химия, русский язык и информатика',
+        category: 'lesson',
+        categories: ['lesson', 'math', 'science', 'cs'],
+        icon: 'icons_bord/icon-exam-ref.png',
+        keywords: ['огэ', 'егэ', 'фипи', 'справочник', 'формулы', 'чертежи', 'константы', 'ряд напряжений', 'русский', 'ударения', 'паронимы', 'python', 'логика', 'экзамен'],
+        action: () => { cancelInProgressActions(); openExamReference(canvasState); },
+    });
+
+    registerCatalogTool({
+        id: 'table',
+        name: 'Таблица N×M',
+        desc: 'Редактируемая таблица на доске + пресеты v/t/S, p/t/A, таблица истинности',
+        category: 'lesson',
+        categories: ['lesson', 'math', 'cs'],
+        icon: 'icons_bord/icon-table.png',
+        keywords: ['таблица', 'сетка', 'движение', 'истинность', 'строки', 'table'],
+        action: () => { cancelInProgressActions(); openNewTable(canvasState, getViewportCenter()); },
+    });
+
+    registerCatalogTool({
+        id: 'curtain',
+        name: 'Шторка (скрытый ответ)',
+        desc: 'Закрывает решение или ответ на доске и открывается двойным кликом',
+        category: 'lesson',
+        icon: 'icons_bord/icon-curtain.png',
+        keywords: ['шторка', 'ответ', 'скрыть', 'спойлер', 'решение', 'curtain'],
+        action: () => {
+            cancelInProgressActions();
+            const vc = getViewportCenter();
+            addCurtainToBoard(canvasState, createCurtainLayer({ x: vc.x, y: vc.y }));
+        },
+    });
+
+    registerCatalogTool({
+        id: 'timer',
+        name: 'Таймер и секундомер',
+        desc: 'Плавающий таймер для самостоятельных работ со звуковым сигналом',
+        category: 'lesson',
+        icon: 'icons_bord/icon-timer.png',
+        keywords: ['таймер', 'секундомер', 'время', 'обратный отсчёт', 'timer'],
+        action: () => openLessonTimer(),
+    });
+
+    registerCatalogTool({
+        id: 'calculator',
+        name: 'Инженерный калькулятор',
+        desc: 'sin, cos, tg, √, ln, факториал и вставка результата прямо на доску',
+        category: 'lesson',
+        categories: ['lesson', 'math', 'science'],
+        icon: 'icons_bord/icon-calc.svg',
+        keywords: ['калькулятор', 'посчитать', 'sin', 'cos', 'корень', 'calculator'],
+        action: () => openLessonCalculator(canvasState),
+    });
+
+    registerCatalogTool({
+        id: 'templates',
+        name: 'Мои шаблоны',
+        desc: 'Сохраняйте фрагменты доски и вставляйте готовые заготовки в 1 клик',
+        category: 'lesson',
+        icon: 'icons_bord/icon-templates.png',
+        keywords: ['шаблоны', 'штампы', 'заготовки', 'дано', 'оси', 'templates'],
+        action: () => openTemplatesLibrary(canvasState),
+    });
+
+    registerCatalogTool({
+        id: 'sticker',
+        name: 'Стикер',
+        desc: 'Заметка на доске с текстом или рисунком',
+        category: 'lesson',
+        icon: 'icons_bord/icon-sticker.webp',
+        shortcut: 'K',
+        keywords: ['стикер', 'заметка', 'карточка', 'sticker'],
+        action: () => document.getElementById('addStickerBtn')?.click(),
+    });
+
+    registerCatalogTool({
+        id: 'image',
+        name: 'Изображение',
+        desc: 'Загрузить картинку или скриншот задачи на доску',
+        category: 'lesson',
+        icon: 'icons_bord/icon-img.webp',
+        keywords: ['картинка', 'фото', 'изображение', 'image', 'скриншот'],
+        action: () => document.getElementById('imageUpload')?.click(),
+    });
+
+    registerCatalogTool({
+        id: 'pdf',
+        name: 'PDF-документ',
+        desc: 'Многостраничный PDF-учебник или вариант с аннотациями',
+        category: 'lesson',
+        icon: 'icons_bord/icon-PDF.webp',
+        keywords: ['pdf', 'пдф', 'документ', 'учебник', 'вариант'],
+        action: () => document.getElementById('pdfUpload')?.click(),
+    });
+
+    const openToolsCatalogBtn = document.getElementById('openToolsCatalogBtn');
+    if (openToolsCatalogBtn) {
+        openToolsCatalogBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            allSubtoolContainers.forEach(c => {
+                c.classList.remove('active');
+                resetSubtoolMenuPosition(c);
+            });
+            openToolsCatalog();
+        });
+    }
+
+    // Старые кнопки (на случай наличия в DOM) сохраняем с проверкой
+    const addFormulaBtn = document.getElementById('addFormulaMenuBtn');
+    if (addFormulaBtn) {
+        addFormulaBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            cancelInProgressActions();
+            openNewFormulaDialog(canvasState, getViewportCenter());
+        });
+    }
+    const addPlotBtn = document.getElementById('addPlotMenuBtn');
+    if (addPlotBtn) {
+        addPlotBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            cancelInProgressActions();
+            openPlotEditor(canvasState, null, getViewportCenter());
+        });
+    }
+    const addGeo3dBtn = document.getElementById('addGeo3dMenuBtn');
+    if (addGeo3dBtn) {
+        addGeo3dBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            cancelInProgressActions();
+            openGeo3dEditor(canvasState, null, getViewportCenter());
+        });
+    }
+    const addCodeBtn = document.getElementById('addCodeMenuBtn');
+    if (addCodeBtn) {
+        addCodeBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            cancelInProgressActions();
+            openCodeEditor(canvasState, null, getViewportCenter());
+        });
+    }
+
+    // Подменю «Линейки и угольники» внутри меню скрепки.
+    const rulersMenuBtn = document.getElementById('addRulersMenuBtn');
+    const rulersSubmenu = document.getElementById('rulersSubmenu');
+    if (rulersMenuBtn && rulersSubmenu) {
+        rulersMenuBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const open = rulersSubmenu.classList.toggle('open');
+            rulersMenuBtn.classList.toggle('open', open);
+            if (addFileToolContainer && addFileToolContainer.classList.contains('active')) {
+                clampSubtoolMenuToViewport(addFileToolContainer);
             }
         });
     }
@@ -372,7 +921,7 @@ export function initializeToolbar(canvasState, redrawCallback, updateToolbarCall
         updateCursor(canvasState, null);
 
         // Sync the width slider visually to the selected tool (but don't trigger a save)
-        if (drawableTools.includes(tool) || tool === 'line' || button.dataset.toolGroup === 'shapes') {
+        if (drawableTools.includes(tool) || tool === 'line' || tool === 'arrow' || button.dataset.toolGroup === 'shapes') {
             const activeProp = canvasState.activeTool === 'eraser' ? canvasState.activeEraserWidth : canvasState.activeLineWidth;
 
             // Bypass handleLineWidthChange because we don't want to actually change the state or trigger saves, just update UI
@@ -829,8 +1378,36 @@ export function initializeToolbar(canvasState, redrawCallback, updateToolbarCall
 
     logo.addEventListener('click', (e) => {
         e.stopPropagation();
+        settingsMenu.classList.remove('export-open');
+        const menu = document.getElementById('exportMenu');
+        if (menu) menu.classList.remove('open');
         settingsMenu.classList.toggle('visible');
     });
+
+    const exportMenu = document.getElementById('exportMenu');
+    const hideExportMenu = () => {
+        if (!exportMenu) return;
+        exportMenu.classList.remove('open');
+        settingsMenu.classList.remove('export-open');
+    };
+    if (exportMenu) {
+        exportMenu.addEventListener('click', (e) => {
+            if (e.target.closest('.export-submenu')) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const open = !exportMenu.classList.contains('open');
+            exportMenu.classList.toggle('open', open);
+            settingsMenu.classList.toggle('export-open', open);
+        });
+        exportMenu.querySelectorAll('.export-submenu a').forEach(link => {
+            link.addEventListener('click', () => {
+                setTimeout(() => {
+                    hideExportMenu();
+                    settingsMenu.classList.remove('visible');
+                }, 0);
+            });
+        });
+    }
 
     const findDrawingsBtn = document.getElementById('findDrawingsBtn');
     if (findDrawingsBtn) {
@@ -858,7 +1435,8 @@ export function initializeToolbar(canvasState, redrawCallback, updateToolbarCall
 
     // --- НАЧАЛО ИЗМЕНЕНИЙ ---
     confirmClearBtn.addEventListener('click', () => {
-        if (canvasState.layers.length === 0 && (!window.stickerApp || window.stickerApp.stickers.length === 0)) {
+        const hasRulers = Array.isArray(canvasState.rulers) && canvasState.rulers.length > 0;
+        if (canvasState.layers.length === 0 && !hasRulers && (!window.stickerApp || window.stickerApp.stickers.length === 0)) {
             hideConfirmModal();
             return;
         }
@@ -870,6 +1448,10 @@ export function initializeToolbar(canvasState, redrawCallback, updateToolbarCall
         // снимок "после" в истории берётся из canvasState.layers в момент вызова.
         canvasState.layers = [];
         canvasState.selectedLayers = [];
+        canvasState.editingAnnotationsLayerId = null;
+        // Линейки, транспортир и угольники — тоже объекты доски.
+        canvasState.rulers = [];
+        if (canvasState.saveViewState) canvasState.saveViewState();
 
         // Создаем корректный объект изменения для системы истории
         const change = {
@@ -902,9 +1484,17 @@ export function initializeToolbar(canvasState, redrawCallback, updateToolbarCall
         if (canvasState.layerBBoxCache) {
             canvasState.layerBBoxCache.clear();
         }
+        canvasState._notebookReflowed = false;
 
         redrawCallback();
+        if (canvasState.canvasMode === 'notebook' && typeof canvasState.centerFirstNotebookPage === 'function') {
+            canvasState.centerFirstNotebookPage();
+        }
         hideConfirmModal();
+
+        if (localStorage.getItem('boardShowCanvasOnClear') !== 'false' && typeof canvasState.showCanvasOnboarding === 'function') {
+            setTimeout(() => canvasState.showCanvasOnboarding({ fromClear: true }), 80);
+        }
     });
     // --- КОНЕЦ ИЗМЕНЕНИЙ ---
 
@@ -918,12 +1508,24 @@ export function initializeToolbar(canvasState, redrawCallback, updateToolbarCall
     document.addEventListener('click', (e) => {
         if (!settingsMenu.contains(e.target) && e.target !== logo) {
             settingsMenu.classList.remove('visible');
+            hideExportMenu();
         }
 
         const clickedInsideSubtool = allSubtoolContainers.some(c => c.contains(e.target));
         if (!clickedInsideSubtool) {
-            allSubtoolContainers.forEach(c => c.classList.remove('active'));
+            allSubtoolContainers.forEach(c => {
+                c.classList.remove('active');
+                resetSubtoolMenuPosition(c);
+            });
         }
+    });
+
+    window.addEventListener('resize', () => {
+        allSubtoolContainers.forEach(c => {
+            if (c.classList.contains('active')) {
+                clampSubtoolMenuToViewport(c);
+            }
+        });
     });
 
     let isDragging = false, offsetX;

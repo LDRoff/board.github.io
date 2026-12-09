@@ -1,4 +1,4 @@
-import { TileManager } from './tileManager.js?v=1.2.3';
+import { TileManager } from './tileManager.js?v=1.4.19';
 
 export function createInitialState() {
     return {
@@ -10,6 +10,8 @@ export function createInitialState() {
         startPos: null,
         selectedLayers: [],
         editingAnnotationsLayerId: null,
+        rotatingGeo3dLayerId: null,
+        geo3dRotateDrag: null,
         currentAction: 'none',
         dragStartPos: null,
         scalingHandle: null,
@@ -23,7 +25,7 @@ export function createInitialState() {
         activeEraserWidth: 40,
         activeLineStyle: 'solid',
         activeTextColor: '#000000',
-        activeFontFamily: 'Arial',
+        activeFontFamily: "'Roboto', sans-serif",
         activeFontSize: 30,
         activeFontWeight: 'normal',
         activeFontStyle: 'normal',
@@ -66,6 +68,10 @@ export function createInitialState() {
         smartBrushEnabled: false,
         rulers: [],
         snapToRuler: true,
+        canvasMode: 'infinite',
+        pageFormat: 'A4',
+        pageOrientation: 'portrait',
+        showPageGuides: true,
         activePointers: new Set(),
 
         // --- ИЗМЕНЕНИЯ: Кэширование для оптимизации ---

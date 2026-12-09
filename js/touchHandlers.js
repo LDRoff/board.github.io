@@ -1,6 +1,6 @@
 // js/touchHandlers.js
-import { hideEraserCursor } from './ui.js?v=1.2.3';
-import * as utils from './utils.js?v=1.2.3';
+import { hideEraserCursor } from './ui.js?v=1.4.19';
+import * as utils from './utils.js?v=1.4.19';
 
 export function handleTouchStart(state, callbacks, e) {
     if (e.touches.length === 2) {
@@ -36,6 +36,9 @@ export function handleTouchStart(state, callbacks, e) {
             if (callbacks && callbacks.updateToolbarCallback) {
                 callbacks.updateToolbarCallback();
             }
+        }
+        if (state.updateFloatingToolbar) {
+            state.updateFloatingToolbar();
         }
 
         // Remove document-level listeners that startDrawing bound for the first finger
@@ -119,6 +122,7 @@ export function handleTouchEnd(state, e) {
             state.isMultiTouching = false;
             // Trigger redraw so tiles that entered viewport during zoom get queued and rendered
             if (state.redraw) state.redraw();
+            if (state.updateFloatingToolbar) state.updateFloatingToolbar();
         }, 150);
     }
 }

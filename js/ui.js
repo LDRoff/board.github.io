@@ -1,10 +1,12 @@
 // --- START OF FILE js/ui.js ---
 
-import * as geo from './geometry.js?v=1.2.3';
-import * as layerManager from './layerManager.js?v=1.2.3';
-import { getSelectionRotation } from './hitTest.js?v=1.2.3';
-import { getEditorTextarea, getFormatState } from './text.js?v=1.2.3';
-import { getEraserCursorStyle } from './utils.js?v=1.2.3';
+import * as geo from './geometry.js?v=1.4.19';
+import * as layerManager from './layerManager.js?v=1.4.19';
+import { getSelectionRotation } from './hitTest.js?v=1.4.19';
+import { getEditorTextarea, getFormatState } from './text.js?v=1.4.19';
+import { getEraserCursorStyle } from './utils.js?v=1.4.19';
+import * as rulerTools from './rulerTools.js?v=1.4.19';
+import { mathHasVariable } from './mathModel.js?v=1.4.19';
 
 // --- Иконки-курсоры (загружаются из webp, конвертируются в PNG для курсора) ---
 let brushCursorStyle = null;          // для обычной кисти
@@ -286,11 +288,40 @@ export function updateFloatingToolbar(state) {
     const selectionToolbar = document.getElementById('floating-selection-toolbar');
     const pdfToolbar = document.getElementById('floating-pdf-toolbar');
     const curveToolbar = document.getElementById('floating-curve-toolbar');
+    const formulaToolbar = document.getElementById('floating-formula-toolbar');
+    const plotToolbar = document.getElementById('floating-plot-toolbar');
+    const geo3dToolbar = document.getElementById('floating-geo3d-toolbar');
+    const codeToolbar = document.getElementById('floating-code-toolbar');
+    const tableToolbar = document.getElementById('floating-table-toolbar');
+    const curtainToolbar = document.getElementById('floating-curtain-toolbar');
+    const intervalToolbar = document.getElementById('floating-interval-toolbar');
+    const trigToolbar = document.getElementById('floating-trig-toolbar');
+    const graphToolbar = document.getElementById('floating-graph-toolbar');
+    const circuitToolbar = document.getElementById('floating-circuit-toolbar');
+    const planimetryToolbar = document.getElementById('floating-planimetry-toolbar');
+    const physicsToolbar = document.getElementById('floating-physics-toolbar');
+    const smartWidgetToolbar = document.getElementById('floating-smart-widget-toolbar');
 
     textToolbar.classList.remove('visible');
     selectionToolbar.classList.remove('visible');
     pdfToolbar.classList.remove('visible');
     curveToolbar.classList.remove('visible');
+    if (formulaToolbar) formulaToolbar.classList.remove('visible');
+    if (plotToolbar) plotToolbar.classList.remove('visible');
+    if (geo3dToolbar) geo3dToolbar.classList.remove('visible');
+    if (codeToolbar) codeToolbar.classList.remove('visible');
+    if (tableToolbar) tableToolbar.classList.remove('visible');
+    if (curtainToolbar) curtainToolbar.classList.remove('visible');
+    if (intervalToolbar) intervalToolbar.classList.remove('visible');
+    if (trigToolbar) trigToolbar.classList.remove('visible');
+    if (graphToolbar) graphToolbar.classList.remove('visible');
+    if (circuitToolbar) circuitToolbar.classList.remove('visible');
+    if (planimetryToolbar) planimetryToolbar.classList.remove('visible');
+    if (physicsToolbar) physicsToolbar.classList.remove('visible');
+    if (smartWidgetToolbar) smartWidgetToolbar.classList.remove('visible');
+
+    // Пока элемент тащат, вращают или редактируют прямо на доске — панель не показываем.
+    if (state.isInteracting || state.isEditingCode || state.isEditingWidget) return;
 
     if (state.isEditingText) {
         const editorDiv = getEditorTextarea();
@@ -327,17 +358,43 @@ export function updateFloatingToolbar(state) {
 
             const styleDropdownBtn = textToolbar.querySelector('#style-dropdown-btn');
             if (styleDropdownBtn) {
-                styleDropdownBtn.classList.toggle('active', format.bold || format.italic || format.underline || format.strikeThrough);
+                // Кнопка-триггер не подсвечивается: состояние видно по пунктам списка.
+                styleDropdownBtn.classList.remove('active');
             }
 
             const indexDropdownBtn = textToolbar.querySelector('#index-dropdown-btn');
             if (indexDropdownBtn) {
-                indexDropdownBtn.classList.toggle('active', format.superscript || format.subscript);
+                indexDropdownBtn.classList.remove('active');
             }
 
             textToolbar.querySelector('[data-action="align-left"]').classList.toggle('active', format.alignLeft);
             textToolbar.querySelector('[data-action="align-center"]').classList.toggle('active', format.alignCenter);
             textToolbar.querySelector('[data-action="align-right"]').classList.toggle('active', format.alignRight);
+
+            const alignTrigger = textToolbar.querySelector('#align-dropdown-btn');
+            if (alignTrigger) {
+                const img = alignTrigger.querySelector('img');
+                if (img) {
+                    img.src = format.alignCenter
+                        ? 'icons_bord/icon-center.webp'
+                        : format.alignRight
+                            ? 'icons_bord/icon-rightravn.webp'
+                            : 'icons_bord/icon-leftravn.webp';
+                }
+                // Сама кнопка не подсвечивается — активный пункт выбирается в списке.
+                alignTrigger.classList.remove('active');
+            }
+
+            const bulletBtn = textToolbar.querySelector('[data-action="list-bullet"]');
+            if (bulletBtn) bulletBtn.classList.toggle('active', format.bulletList);
+            const numberBtn = textToolbar.querySelector('[data-action="list-number"]');
+            if (numberBtn) numberBtn.classList.toggle('active', format.numberList);
+
+            const currentFont = String(format.fontName || '').trim().toLowerCase();
+            textToolbar.querySelectorAll('#font-family-options button[data-font]').forEach(btn => {
+                const family = String(btn.dataset.font || '').split(',')[0].replace(/['"]/g, '').trim().toLowerCase();
+                btn.classList.toggle('active', !!currentFont && family === currentFont);
+            });
 
             const colorButtonSvg = textToolbar.querySelector('[data-action="pick-color"] circle');
             const colorButton = textToolbar.querySelector('[data-action="pick-color"]');
@@ -372,14 +429,19 @@ export function updateFloatingToolbar(state) {
         return;
     }
 
+    // Пока активен режим «Ножницы» прямо на холсте, не показываем плавающие тулбары поверх документа
+    if (state.snipSession) {
+        return;
+    }
+
     // Filter out sticker-type layers: stickers have their own floatingStickerToolbar and
     // should not trigger the general canvas toolbars (selection, text, curve, etc.)
     let selectedLayersForToolbar = (state.selectedLayers || []).filter(l => l && l.type !== 'sticker');
-    if (selectedLayersForToolbar.length === 0 && state.editingAnnotationsLayerId) {
-        const parentLayer = state.layers.find(l => l.id === state.editingAnnotationsLayerId);
-        if (parentLayer && parentLayer.type === 'pdf') {
-            selectedLayersForToolbar = [parentLayer];
-        }
+    const activeAnnotationParent = state.editingAnnotationsLayerId
+        ? state.layers.find(l => l.id === state.editingAnnotationsLayerId)
+        : null;
+    if (selectedLayersForToolbar.length === 0 && activeAnnotationParent && (activeAnnotationParent.type === 'pdf' || activeAnnotationParent.type === 'image')) {
+        selectedLayersForToolbar = [activeAnnotationParent];
     }
 
     const hasSelection = selectedLayersForToolbar.length > 0;
@@ -387,7 +449,21 @@ export function updateFloatingToolbar(state) {
     const isSingleTextSelection = isSingleSelection && selectedLayersForToolbar[0].type === 'text';
     const isSinglePdfSelection = isSingleSelection && selectedLayersForToolbar[0].type === 'pdf';
     const isSingleCurveSelection = isSingleSelection && selectedLayersForToolbar[0].type === 'curve';
-    const isGeneralSelection = hasSelection && !isSingleTextSelection && !isSinglePdfSelection && !isSingleCurveSelection;
+    const isSingleFormulaSelection = isSingleSelection && selectedLayersForToolbar[0].type === 'formula';
+    const isSinglePlotSelection = isSingleSelection && selectedLayersForToolbar[0].type === 'plot';
+    const isSingleGeo3dSelection = isSingleSelection && selectedLayersForToolbar[0].type === 'geo3d';
+    const isSingleCodeSelection = isSingleSelection && selectedLayersForToolbar[0].type === 'code';
+    const isSingleTableSelection = isSingleSelection && selectedLayersForToolbar[0].type === 'table';
+    const isSingleCurtainSelection = isSingleSelection && selectedLayersForToolbar[0].type === 'curtain';
+    const isSingleIntervalSelection = isSingleSelection && selectedLayersForToolbar[0].type === 'intervalLine';
+    const isSingleTrigSelection = isSingleSelection && selectedLayersForToolbar[0].type === 'trigCircle';
+    const isSingleGraphSelection = isSingleSelection && selectedLayersForToolbar[0].type === 'graph';
+    const isSingleCircuitSelection = isSingleSelection && selectedLayersForToolbar[0].type === 'circuit';
+    const isSinglePlanimetrySelection = isSingleSelection && selectedLayersForToolbar[0].type === 'planimetry';
+    const isSinglePhysicsSelection = isSingleSelection && (selectedLayersForToolbar[0].type === 'optics' || selectedLayersForToolbar[0].type === 'mechanics');
+    const SMART_WIDGET_TYPES = ['numberLine', 'coordPlane', 'squaresTable', 'periodicTable', 'chemElement', 'solubilityTable', 'refCard', 'chemReaction', 'chemOrganic'];
+    const isSingleSmartWidgetSelection = isSingleSelection && SMART_WIDGET_TYPES.includes(selectedLayersForToolbar[0].type);
+    const isGeneralSelection = hasSelection && !isSingleTextSelection && !isSinglePdfSelection && !isSingleCurveSelection && !isSingleFormulaSelection && !isSinglePlotSelection && !isSingleGeo3dSelection && !isSingleCodeSelection && !isSingleTableSelection && !isSingleCurtainSelection && !isSingleIntervalSelection && !isSingleTrigSelection && !isSingleGraphSelection && !isSingleCircuitSelection && !isSinglePlanimetrySelection && !isSinglePhysicsSelection && !isSingleSmartWidgetSelection;
 
     let rotationHandleRect = null;
     if (hasSelection) {
@@ -432,7 +508,7 @@ export function updateFloatingToolbar(state) {
         if (box) {
             const fontFamilyDisplay = document.getElementById('font-family-display');
             if (fontFamilyDisplay) {
-                const rawFont = layer.fontFamily || 'Arial';
+                const rawFont = layer.fontFamily || "'Roboto', sans-serif";
                 const cleanFontName = rawFont.split(',')[0].replace(/['"]/g, '').trim();
                 fontFamilyDisplay.textContent = cleanFontName;
             }
@@ -465,13 +541,43 @@ export function updateFloatingToolbar(state) {
 
             const styleDropdownBtn = textToolbar.querySelector('#style-dropdown-btn');
             if (styleDropdownBtn) {
-                styleDropdownBtn.classList.toggle('active', layer.fontWeight === 'bold' || layer.fontStyle === 'italic' || layer.textDecoration === 'underline' || layer.textDecoration === 'line-through');
+                styleDropdownBtn.classList.remove('active');
             }
 
             const indexDropdownBtn = textToolbar.querySelector('#index-dropdown-btn');
             if (indexDropdownBtn) {
-                indexDropdownBtn.classList.toggle('active', isSuper || isSub);
+                indexDropdownBtn.classList.remove('active');
             }
+
+            const alignTrigger = textToolbar.querySelector('#align-dropdown-btn');
+            if (alignTrigger) {
+                const img = alignTrigger.querySelector('img');
+                if (img) {
+                    img.src = layer.align === 'center'
+                        ? 'icons_bord/icon-center.webp'
+                        : layer.align === 'right'
+                            ? 'icons_bord/icon-rightravn.webp'
+                            : 'icons_bord/icon-leftravn.webp';
+                }
+                // Сама кнопка не подсвечивается — активный пункт выбирается в списке.
+                alignTrigger.classList.remove('active');
+            }
+
+            const alignCurrent = layer.align === 'center' ? 'align-center' : layer.align === 'right' ? 'align-right' : 'align-left';
+            textToolbar.querySelectorAll('#align-options [data-action^="align-"]').forEach((btn) => {
+                btn.classList.toggle('active', btn.dataset.action === alignCurrent);
+            });
+
+            const bulletBtn = textToolbar.querySelector('[data-action="list-bullet"]');
+            if (bulletBtn) bulletBtn.classList.toggle('active', /<ul[\s>]/i.test(layer.content || ''));
+            const numberBtn = textToolbar.querySelector('[data-action="list-number"]');
+            if (numberBtn) numberBtn.classList.toggle('active', /<ol[\s>]/i.test(layer.content || ''));
+
+            const currentFont = String(layer.fontFamily || '').split(',')[0].replace(/['"]/g, '').trim().toLowerCase();
+            textToolbar.querySelectorAll('#font-family-options button[data-font]').forEach(btn => {
+                const family = String(btn.dataset.font || '').split(',')[0].replace(/['"]/g, '').trim().toLowerCase();
+                btn.classList.toggle('active', !!currentFont && family === currentFont);
+            });
 
             const screenRect = {
                 left: (box.x * state.zoom) + state.panX,
@@ -500,6 +606,314 @@ export function updateFloatingToolbar(state) {
             };
             positionElement(curveToolbar, screenRect, rotationHandleRect);
         }
+    } else if (isSingleFormulaSelection) {
+        formulaToolbar.classList.add('visible');
+        const layer = selectedLayersForToolbar[0];
+        const box = geo.getBoundingBox(layer);
+        if (box) {
+            const screenRect = {
+                left: (box.x * state.zoom) + state.panX,
+                top: (box.y * state.zoom) + state.panY,
+                width: box.width * state.zoom,
+                height: box.height * state.zoom,
+                right: ((box.x + box.width) * state.zoom) + state.panX,
+                bottom: ((box.y + box.height) * state.zoom) + state.panY,
+            };
+            const graphBtn = formulaToolbar.querySelector('#formulaGraphBtn');
+            if (graphBtn) graphBtn.style.display = mathHasVariable(layer.math) ? '' : 'none';
+            positionElement(formulaToolbar, screenRect);
+        }
+    } else if (isSinglePlotSelection) {
+        plotToolbar.classList.add('visible');
+        const layer = selectedLayersForToolbar[0];
+        const box = geo.getBoundingBox(layer);
+        if (box) {
+            const screenRect = {
+                left: (box.x * state.zoom) + state.panX,
+                top: (box.y * state.zoom) + state.panY,
+                width: box.width * state.zoom,
+                height: box.height * state.zoom,
+                right: ((box.x + box.width) * state.zoom) + state.panX,
+                bottom: ((box.y + box.height) * state.zoom) + state.panY,
+            };
+            positionElement(plotToolbar, screenRect);
+        }
+    } else if (isSingleGeo3dSelection && geo3dToolbar) {
+        geo3dToolbar.classList.add('visible');
+        const layer = selectedLayersForToolbar[0];
+        const rotBtn = geo3dToolbar.querySelector('[data-action="geo3d-rotate"]');
+        if (rotBtn) rotBtn.classList.toggle('active', state.rotatingGeo3dLayerId === layer.id);
+        const lblBtn = geo3dToolbar.querySelector('[data-action="geo3d-toggle-labels"]');
+        if (lblBtn) lblBtn.classList.toggle('active', layer.showVertexLabels !== false);
+        const box = geo.getBoundingBox(layer);
+        if (box) {
+            const screenRect = {
+                left: (box.x * state.zoom) + state.panX,
+                top: (box.y * state.zoom) + state.panY,
+                width: box.width * state.zoom,
+                height: box.height * state.zoom,
+                right: ((box.x + box.width) * state.zoom) + state.panX,
+                bottom: ((box.y + box.height) * state.zoom) + state.panY,
+            };
+            positionElement(geo3dToolbar, screenRect);
+        }
+    } else if (isSingleCodeSelection && codeToolbar) {
+        codeToolbar.classList.add('visible');
+        const layer = selectedLayersForToolbar[0];
+        const runBtn = codeToolbar.querySelector('[data-action="code-run"]');
+        if (runBtn) {
+            const runnable = ['python', 'javascript', 'html'].includes(layer.language);
+            runBtn.style.display = runnable ? '' : 'none';
+        }
+        const themeImg = codeToolbar.querySelector('[data-action="code-theme"] img');
+        if (themeImg) {
+            themeImg.src = layer.cardTheme === 'light' ? 'icons_bord/icon-night.webp' : 'icons_bord/icon-day.webp';
+        }
+        const box = geo.getBoundingBox(layer);
+        if (box) {
+            const screenRect = {
+                left: (box.x * state.zoom) + state.panX,
+                top: (box.y * state.zoom) + state.panY,
+                width: box.width * state.zoom,
+                height: box.height * state.zoom,
+                right: ((box.x + box.width) * state.zoom) + state.panX,
+                bottom: ((box.y + box.height) * state.zoom) + state.panY,
+            };
+            positionElement(codeToolbar, screenRect);
+        }
+    } else if (isSingleTableSelection && tableToolbar) {
+        tableToolbar.classList.add('visible');
+        const layer = selectedLayersForToolbar[0];
+        const box = geo.getBoundingBox(layer);
+        if (box) {
+            const screenRect = {
+                left: (box.x * state.zoom) + state.panX,
+                top: (box.y * state.zoom) + state.panY,
+                width: box.width * state.zoom,
+                height: box.height * state.zoom,
+                right: ((box.x + box.width) * state.zoom) + state.panX,
+                bottom: ((box.y + box.height) * state.zoom) + state.panY,
+            };
+            positionElement(tableToolbar, screenRect);
+        }
+    } else if (isSingleCurtainSelection && curtainToolbar) {
+        curtainToolbar.classList.add('visible');
+        const layer = selectedLayersForToolbar[0];
+        const togBtn = curtainToolbar.querySelector('[data-action="curtain-toggle"]');
+        if (togBtn) togBtn.classList.toggle('active', !!layer.revealed);
+        const box = geo.getBoundingBox(layer);
+        if (box) {
+            const screenRect = {
+                left: (box.x * state.zoom) + state.panX,
+                top: (box.y * state.zoom) + state.panY,
+                width: box.width * state.zoom,
+                height: box.height * state.zoom,
+                right: ((box.x + box.width) * state.zoom) + state.panX,
+                bottom: ((box.y + box.height) * state.zoom) + state.panY,
+            };
+            positionElement(curtainToolbar, screenRect);
+        }
+    } else if (isSingleIntervalSelection && intervalToolbar) {
+        intervalToolbar.classList.add('visible');
+        const layer = selectedLayersForToolbar[0];
+        const box = geo.getBoundingBox(layer);
+        if (box) {
+            const screenRect = {
+                left: (box.x * state.zoom) + state.panX,
+                top: (box.y * state.zoom) + state.panY,
+                width: box.width * state.zoom,
+                height: box.height * state.zoom,
+                right: ((box.x + box.width) * state.zoom) + state.panX,
+                bottom: ((box.y + box.height) * state.zoom) + state.panY,
+            };
+            positionElement(intervalToolbar, screenRect);
+        }
+    } else if (isSingleTrigSelection && trigToolbar) {
+        trigToolbar.classList.add('visible');
+        const layer = selectedLayersForToolbar[0];
+        const box = geo.getBoundingBox(layer);
+        if (box) {
+            const screenRect = {
+                left: (box.x * state.zoom) + state.panX,
+                top: (box.y * state.zoom) + state.panY,
+                width: box.width * state.zoom,
+                height: box.height * state.zoom,
+                right: ((box.x + box.width) * state.zoom) + state.panX,
+                bottom: ((box.y + box.height) * state.zoom) + state.panY,
+            };
+            positionElement(trigToolbar, screenRect);
+        }
+    } else if (isSingleGraphSelection && graphToolbar) {
+        graphToolbar.classList.add('visible');
+        const layer = selectedLayersForToolbar[0];
+        const box = geo.getBoundingBox(layer);
+        if (box) {
+            const screenRect = {
+                left: (box.x * state.zoom) + state.panX,
+                top: (box.y * state.zoom) + state.panY,
+                width: box.width * state.zoom,
+                height: box.height * state.zoom,
+                right: ((box.x + box.width) * state.zoom) + state.panX,
+                bottom: ((box.y + box.height) * state.zoom) + state.panY,
+            };
+            positionElement(graphToolbar, screenRect);
+        }
+    } else if (isSingleCircuitSelection && circuitToolbar) {
+        circuitToolbar.classList.add('visible');
+        const layer = selectedLayersForToolbar[0];
+        const box = geo.getBoundingBox(layer);
+        if (box) {
+            const screenRect = {
+                left: (box.x * state.zoom) + state.panX,
+                top: (box.y * state.zoom) + state.panY,
+                width: box.width * state.zoom,
+                height: box.height * state.zoom,
+                right: ((box.x + box.width) * state.zoom) + state.panX,
+                bottom: ((box.y + box.height) * state.zoom) + state.panY,
+            };
+            positionElement(circuitToolbar, screenRect);
+        }
+    } else if (isSinglePlanimetrySelection && planimetryToolbar) {
+        planimetryToolbar.classList.add('visible');
+        const layer = selectedLayersForToolbar[0];
+        const toggleBtn = planimetryToolbar.querySelector('[data-action="planimetry-toggle-metrics"]');
+        if (toggleBtn) {
+            toggleBtn.classList.toggle('active', !!(layer.showLengths || layer.showAngles));
+        }
+        const box = geo.getBoundingBox(layer);
+        if (box) {
+            const screenRect = {
+                left: (box.x * state.zoom) + state.panX,
+                top: (box.y * state.zoom) + state.panY,
+                width: box.width * state.zoom,
+                height: box.height * state.zoom,
+                right: ((box.x + box.width) * state.zoom) + state.panX,
+                bottom: ((box.y + box.height) * state.zoom) + state.panY,
+            };
+            positionElement(planimetryToolbar, screenRect);
+        }
+    } else if (isSinglePhysicsSelection && physicsToolbar) {
+        physicsToolbar.classList.add('visible');
+        const layer = selectedLayersForToolbar[0];
+        const editImg = physicsToolbar.querySelector('[data-action="physics-edit"] img');
+        if (editImg) {
+            editImg.src = layer.type === 'optics' ? 'icons_bord/icon-optics.png' : 'icons_bord/icon-mechanics.png';
+        }
+        const canSim = layer.type === 'mechanics' && layer.scene !== 'lever';
+        const playBtn = physicsToolbar.querySelector('[data-action="physics-play"]');
+        const resetBtn = physicsToolbar.querySelector('[data-action="physics-reset"]');
+        const speedBtn = physicsToolbar.querySelector('[data-action="physics-speed"]');
+        const graphBtn = physicsToolbar.querySelector('[data-action="physics-graph"]');
+        const graphObjSel = physicsToolbar.querySelector('[data-phys-graph-obj]');
+        const graphMetricSel = physicsToolbar.querySelector('[data-phys-graph-metric]');
+        const simSep = physicsToolbar.querySelector('[data-phys-sim-sep]');
+        [playBtn, resetBtn, speedBtn, graphBtn, simSep].forEach(el => { if (el) el.style.display = canSim ? '' : 'none'; });
+        if (!canSim || !layer.showGraph) {
+            if (graphObjSel) graphObjSel.style.display = 'none';
+            if (graphMetricSel) graphMetricSel.style.display = 'none';
+        }
+        if (canSim && playBtn) {
+            import('./mechanicsLayer.js?v=1.4.40').then(m => {
+                const st = m.getBoardMechanicsSimState(layer);
+                playBtn.textContent = st.running ? '⏸' : '▶';
+                playBtn.classList.toggle('is-running', st.running);
+                playBtn.title = st.running ? 'Пауза симуляции' : 'Запустить симуляцию на доске';
+                if (speedBtn) speedBtn.textContent = `${st.speed}×`;
+                if (graphBtn) {
+                    graphBtn.classList.toggle('is-active', !!layer.showGraph);
+                    graphBtn.title = layer.showGraph ? 'Скрыть график на доске' : 'Вывести интерактивный график прямо на доску';
+                }
+                if (layer.showGraph && graphObjSel && graphMetricSel) {
+                    const gOpts = m.getBoardMechanicsGraphOptions(layer);
+                    if (gOpts.objects.length > 0) {
+                        graphObjSel.style.display = '';
+                        const objSig = gOpts.objects.map(o => o.key).join('|');
+                        if (graphObjSel.dataset.sig !== objSig) {
+                            graphObjSel.innerHTML = gOpts.objects.map(o => `<option value="${o.key}">${o.short || o.label}</option>`).join('');
+                            graphObjSel.dataset.sig = objSig;
+                        }
+                        graphObjSel.value = gOpts.targetKey;
+                    } else {
+                        graphObjSel.style.display = 'none';
+                    }
+                    graphMetricSel.style.display = '';
+                    const metSig = gOpts.metrics.map(x => x.key).join('|');
+                    if (graphMetricSel.dataset.sig !== metSig) {
+                        graphMetricSel.innerHTML = gOpts.metrics.map(x => `<option value="${x.key}">${x.short || x.label}</option>`).join('');
+                        graphMetricSel.dataset.sig = metSig;
+                    }
+                    graphMetricSel.value = gOpts.metricKey;
+                }
+            }).catch(() => {});
+        }
+        const box = geo.getBoundingBox(layer);
+        if (box) {
+            const screenRect = {
+                left: (box.x * state.zoom) + state.panX,
+                top: (box.y * state.zoom) + state.panY,
+                width: box.width * state.zoom,
+                height: box.height * state.zoom,
+                right: ((box.x + box.width) * state.zoom) + state.panX,
+                bottom: ((box.y + box.height) * state.zoom) + state.panY,
+            };
+            positionElement(physicsToolbar, screenRect);
+        }
+    } else if (isSingleSmartWidgetSelection && smartWidgetToolbar) {
+        smartWidgetToolbar.classList.add('visible');
+        const layer = selectedLayersForToolbar[0];
+        const iconMap = {
+            numberLine: 'icons_bord/icon-numberline.png',
+            coordPlane: 'icons_bord/icon-coordplane.png',
+            squaresTable: 'icons_bord/icon-squares.png',
+            periodicTable: 'icons_bord/icon-chemistry.png',
+            chemElement: 'icons_bord/icon-chemistry.png',
+            solubilityTable: 'icons_bord/icon-chemistry.png',
+            refCard: 'icons_bord/icon-exam-ref.png',
+            chemReaction: 'icons_bord/icon-chem-balance.png',
+            chemOrganic: 'icons_bord/icon-chem-organic.png',
+        };
+        const editImg = smartWidgetToolbar.querySelector('[data-action="smart-edit"] img');
+        if (editImg) editImg.src = iconMap[layer.type] || 'icons_bord/icon-catalog.png';
+        const toggle3dBtn = smartWidgetToolbar.querySelector('[data-action="smart-toggle-3d"]');
+        if (toggle3dBtn) {
+            toggle3dBtn.style.display = layer.type === 'coordPlane' ? '' : 'none';
+            toggle3dBtn.textContent = layer.mode === '3d' ? '2D' : '3D';
+            toggle3dBtn.title = layer.mode === '3d' ? 'Переключить в 2D (X, Y)' : 'Переключить в 3D (X, Y, Z)';
+        }
+        const popElBtn = smartWidgetToolbar.querySelector('[data-action="smart-pop-element"]');
+        if (popElBtn) {
+            popElBtn.style.display = (layer.type === 'periodicTable' && layer.selectedZ) ? '' : 'none';
+        }
+        const chemRevealBtn = smartWidgetToolbar.querySelector('[data-action="smart-chem-reveal"]');
+        if (chemRevealBtn) {
+            chemRevealBtn.style.display = layer.type === 'chemReaction' ? '' : 'none';
+            chemRevealBtn.textContent = layer.hideCoeffs ? '👁 Ответ' : '📝 Задание';
+            chemRevealBtn.title = layer.hideCoeffs ? 'Показать коэффициенты и электронный баланс' : 'Скрыть коэффициенты (режим задания для ученика)';
+        }
+        const chemOxBtn = smartWidgetToolbar.querySelector('[data-action="smart-chem-ox"]');
+        if (chemOxBtn) {
+            chemOxBtn.style.display = layer.type === 'chemReaction' ? '' : 'none';
+            chemOxBtn.classList.toggle('active', layer.showOxStates !== false);
+        }
+        const orgStyleBtn = smartWidgetToolbar.querySelector('[data-action="smart-org-style"]');
+        if (orgStyleBtn) {
+            orgStyleBtn.style.display = layer.type === 'chemOrganic' ? '' : 'none';
+            const styleNames = { condensed: 'CH₃', skeletal: 'Скелет', expanded: 'Полн. H' };
+            orgStyleBtn.textContent = styleNames[layer.style] || 'CH₃';
+            orgStyleBtn.title = 'Переключить стиль формулы (Полуструктурная / Скелетная / Полная)';
+        }
+        const box = geo.getBoundingBox(layer);
+        if (box) {
+            const screenRect = {
+                left: (box.x * state.zoom) + state.panX,
+                top: (box.y * state.zoom) + state.panY,
+                width: box.width * state.zoom,
+                height: box.height * state.zoom,
+                right: ((box.x + box.width) * state.zoom) + state.panX,
+                bottom: ((box.y + box.height) * state.zoom) + state.panY,
+            };
+            positionElement(smartWidgetToolbar, screenRect);
+        }
     } else if (isGeneralSelection) {
         selectionToolbar.classList.add('visible');
         const box = geo.getGroupBoundingBox(selectedLayersForToolbar);
@@ -516,8 +930,25 @@ export function updateFloatingToolbar(state) {
         }
     }
 
-    const activeParentPdf = state.editingAnnotationsLayerId ? state.layers.find(l => l.id === state.editingAnnotationsLayerId && l.type === 'pdf') : null;
+    const activeParentPdf = (activeAnnotationParent && activeAnnotationParent.type === 'pdf') ? activeAnnotationParent : null;
+    const activeParentImage = (activeAnnotationParent && activeAnnotationParent.type === 'image') ? activeAnnotationParent : null;
     const showParentPdfToolbar = !!activeParentPdf;
+
+    if (activeParentImage && !isGeneralSelection) {
+        selectionToolbar.classList.add('visible');
+        const box = geo.getBoundingBox(activeParentImage);
+        if (box) {
+            const screenRect = {
+                left: (box.x * state.zoom) + state.panX,
+                top: (box.y * state.zoom) + state.panY,
+                width: box.width * state.zoom,
+                height: box.height * state.zoom,
+                right: ((box.x + box.width) * state.zoom) + state.panX,
+                bottom: ((box.y + box.height) * state.zoom) + state.panY,
+            };
+            positionElement(selectionToolbar, screenRect, null);
+        }
+    }
 
     if (showParentPdfToolbar) {
         pdfToolbar.classList.add('visible');
@@ -567,12 +998,14 @@ export function updateFloatingToolbar(state) {
     // Show/hide select-annotations button in selection toolbar depending on whether a PDF or image is active/selected
     const selectionSelectAnnotationsBtn = selectionToolbar.querySelector('[data-action="select-annotations"]');
     if (selectionSelectAnnotationsBtn) {
-        const hasPdfOrImage = selectedLayersForToolbar.some(l => l.type === 'pdf' || l.type === 'image' || l.type === 'sticker') || !!state.editingAnnotationsLayerId;
-        selectionSelectAnnotationsBtn.style.display = hasPdfOrImage ? '' : 'none';
+        const showSelectAnnotationsOnSelection = !activeParentPdf && (
+            selectedLayersForToolbar.some(l => l.type === 'pdf' || l.type === 'image' || l.type === 'sticker') || !!activeParentImage
+        );
+        selectionSelectAnnotationsBtn.style.display = showSelectAnnotationsOnSelection ? '' : 'none';
         
         const prevSeparator = selectionSelectAnnotationsBtn.previousElementSibling;
         if (prevSeparator && prevSeparator.classList.contains('toolbar-separator')) {
-            prevSeparator.style.display = hasPdfOrImage ? '' : 'none';
+            prevSeparator.style.display = showSelectAnnotationsOnSelection ? '' : 'none';
         }
     }
 
@@ -583,6 +1016,13 @@ export function updateFloatingToolbar(state) {
         selectAnnotationsBtns.forEach(btn => btn.classList.add('active'));
     } else {
         selectAnnotationsBtns.forEach(btn => btn.classList.remove('active'));
+    }
+
+    // Показываем кнопку «Ножницы» на панели выделения для картинок
+    const selectionSnipBtn = selectionToolbar.querySelector('[data-action="snip-region"]');
+    if (selectionSnipBtn) {
+        const singleImg = (selectedLayersForToolbar.length === 1 && selectedLayersForToolbar[0].type === 'image') || !!activeParentImage;
+        selectionSnipBtn.style.display = singleImg ? '' : 'none';
     }
 
     if (window.stickerApp) {
@@ -643,6 +1083,8 @@ export function updateCursor(state, handle, rotation = 0) {
             cursor = 'crosshair';
         } else if (handle.type === 'curveHandle') {
             cursor = 'crosshair';
+        } else if (handle.type === 'lineEndpoint') {
+            cursor = 'crosshair';
         }
         state.canvas.style.cursor = cursor;
         return;
@@ -660,6 +1102,11 @@ export function updateCursor(state, handle, rotation = 0) {
         return;
     }
 
+    if (handle === 'resize') {
+        state.canvas.style.cursor = 'nwse-resize';
+        return;
+    }
+
     const cursors = ['ns-resize', 'nesw-resize', 'ew-resize', 'nwse-resize', 'ns-resize', 'nesw-resize', 'ew-resize', 'nwse-resize'];
     const baseIndexMap = {
         top: 0, topRight: 1, right: 2, bottomRight: 3,
@@ -669,7 +1116,7 @@ export function updateCursor(state, handle, rotation = 0) {
     const baseIndex = baseIndexMap[handle];
     if (baseIndex === undefined) {
         const tool = state.activeTool;
-        const shapes2DOrder = ['rect', 'ellipse', 'line', 'curve', 'parallelogram', 'triangle', 'trapezoid', 'rhombus'];
+        const shapes2DOrder = ['rect', 'ellipse', 'line', 'arrow', 'curve', 'parallelogram', 'triangle', 'trapezoid', 'rhombus'];
         const shapes3DOrder = ['sphere', 'cone', 'parallelepiped', 'pyramid', 'frustum', 'truncated-pyramid', 'truncated-sphere'];
 
         state.canvas.classList.remove('cursor-brush', 'cursor-eraser');
@@ -762,6 +1209,31 @@ export function hideRulerSettings() {
     if (rulerRedrawCallback) rulerRedrawCallback();
 }
 
+// Размер угольника в сантиметрах: список фиксированный, но после
+// перетаскивания ручки размер может быть любым — тогда добавляем пункт.
+function applyTriangleSizeToSelect(ruler) {
+    const sizeSelect = document.getElementById('ruler-size-select');
+    if (!sizeSelect) return;
+
+    const cm = Math.round((rulerTools.clampSize(ruler.size) / rulerTools.CM) * 10) / 10;
+    let custom = sizeSelect.querySelector('option[data-custom="1"]');
+
+    if (rulerTools.TRIANGLE_SIZES_CM.includes(cm)) {
+        if (custom) custom.remove();
+        sizeSelect.value = String(cm);
+        return;
+    }
+
+    if (!custom) {
+        custom = document.createElement('option');
+        custom.dataset.custom = '1';
+        sizeSelect.appendChild(custom);
+    }
+    custom.value = String(cm);
+    custom.textContent = `${cm} см`;
+    sizeSelect.value = String(cm);
+}
+
 export function showRulerSettings(ruler, screenX, screenY, state, redrawCallback) {
     const menu = document.getElementById('floating-ruler-toolbar');
     if (!menu) return;
@@ -770,14 +1242,21 @@ export function showRulerSettings(ruler, screenX, screenY, state, redrawCallback
     rulerRedrawCallback = redrawCallback;
     rulerStateRef = state;
 
+    const isTriangle = rulerTools.isTriangleRuler(ruler);
+
     // Fill current values
     const lengthSelect = document.getElementById('ruler-length-select');
-    if (ruler.type === 'protractor') {
-        lengthSelect.style.display = 'none';
-    } else {
-        lengthSelect.style.display = 'block';
-        lengthSelect.value = ruler.length.toString();
+    const sizeSelect = document.getElementById('ruler-size-select');
+    if (sizeSelect) sizeSelect.style.display = isTriangle ? 'block' : 'none';
+    if (lengthSelect) {
+        if (ruler.type === 'protractor' || isTriangle) {
+            lengthSelect.style.display = 'none';
+        } else {
+            lengthSelect.style.display = 'block';
+            lengthSelect.value = ruler.length.toString();
+        }
     }
+    if (isTriangle) applyTriangleSizeToSelect(ruler);
     
     // Default color is derived from theme if null, but let's show #cccccc or something if null
     const isDarkMode = document.body.classList.contains('dark-theme');
@@ -817,7 +1296,12 @@ export function showRulerSettings(ruler, screenX, screenY, state, redrawCallback
     const sin = Math.sin(ruler.angle);
     
     let pts;
-    if (ruler.type === 'protractor') {
+    if (isTriangle) {
+        // Панель ставим над всем инструментом, включая его кнопки.
+        const handles = rulerTools.getTriangleHandles(ruler, 1 / zoom);
+        pts = rulerTools.getTriangleOutline(ruler).map(p => [p.x, p.y]);
+        pts.push([handles.delete.x, handles.delete.y], [handles.settings.x, handles.settings.y]);
+    } else if (ruler.type === 'protractor') {
         const radius = ruler.radius || 200;
         const baseH = 45 / zoom;
         pts = [
@@ -838,7 +1322,11 @@ export function showRulerSettings(ruler, screenX, screenY, state, redrawCallback
     }));
 
     const rulerTopScreenY = Math.min(...projected.map(p => p.sy));
-    const rulerCenterScreenX = (ruler.x * zoom + panX);
+    // Угольник стоит прямым углом в (x, y), поэтому панель центрируем
+    // по корпусу, а не по точке привязки.
+    const rulerCenterScreenX = isTriangle
+        ? (Math.min(...projected.map(p => p.sx)) + Math.max(...projected.map(p => p.sx))) / 2
+        : (ruler.x * zoom + panX);
     
     let left = rulerCenterScreenX - menuWidth / 2;
     let top = rulerTopScreenY - menuHeight - 10; // 10px gap above ruler
@@ -868,6 +1356,12 @@ export function syncRulerSettingsAngle() {
     }
 }
 
+export function syncRulerSettingsSize() {
+    if (!activeRulerForSettings) return;
+    if (!rulerTools.isTriangleRuler(activeRulerForSettings)) return;
+    applyTriangleSizeToSelect(activeRulerForSettings);
+}
+
 // Setup listeners once
 document.addEventListener('DOMContentLoaded', () => {
     const menu = document.getElementById('floating-ruler-toolbar');
@@ -888,6 +1382,19 @@ document.addEventListener('DOMContentLoaded', () => {
             if (rulerRedrawCallback) rulerRedrawCallback();
         }
     });
+
+    // Размер угольника: длинный катет в сантиметрах.
+    const sizeSelect = document.getElementById('ruler-size-select');
+    if (sizeSelect) {
+        sizeSelect.addEventListener('change', (e) => {
+            if (!rulerTools.isTriangleRuler(activeRulerForSettings)) return;
+            const cm = parseFloat(e.target.value);
+            if (!Number.isFinite(cm) || cm <= 0) return;
+            activeRulerForSettings.size = rulerTools.clampSize(cm * rulerTools.CM);
+            saveRulerState();
+            if (rulerRedrawCallback) rulerRedrawCallback();
+        });
+    }
 
     // Custom palette logic
     const applyBtn = document.getElementById('ruler-apply-btn');
@@ -979,3 +1486,75 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 });
 // --- END OF FILE js/ui.js ---
+
+// Универсальная подгонка выпадающих списков под экран: меню у края окна
+// раньше могли уходить за границы, особенно на планшете.
+export function clampOverlayToViewport(menu) {
+    if (!menu) return;
+    const margin = 8;
+    menu.style.translate = '0px 0px';
+    menu.style.marginLeft = '0px';
+    menu.style.marginTop = '0px';
+
+    let rect = menu.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+
+    if (rect.width > window.innerWidth - margin * 2) {
+        menu.style.maxWidth = `${window.innerWidth - margin * 2}px`;
+        menu.style.overflowX = 'hidden';
+        rect = menu.getBoundingClientRect();
+    }
+    if (rect.height > window.innerHeight - margin * 2) {
+        menu.style.maxHeight = `${window.innerHeight - margin * 2}px`;
+        menu.style.overflowY = 'auto';
+        rect = menu.getBoundingClientRect();
+    }
+
+    let dx = 0;
+    let dy = 0;
+    if (rect.left < margin) dx = margin - rect.left;
+    if (rect.right > window.innerWidth - margin) dx = window.innerWidth - margin - rect.right;
+    if (rect.top < margin) dy = margin - rect.top;
+    if (rect.bottom > window.innerHeight - margin) dy = window.innerHeight - margin - rect.bottom;
+
+    if (dx || dy) {
+        if ('translate' in menu.style) {
+            menu.style.translate = `${dx}px ${dy}px`;
+        } else {
+            menu.style.marginLeft = `${dx}px`;
+            menu.style.marginTop = `${dy}px`;
+        }
+    }
+}
+
+function clampDropdownAfterOpen(event) {
+    const trigger = event.target && event.target.closest
+        ? event.target.closest('button, .dropdown-header')
+        : null;
+    if (!trigger) return;
+
+    const container = trigger.closest('.dropdown-container, .tool-container, .custom-dropdown, .color-picker-wrapper');
+    if (!container) return;
+
+    const menu = container.querySelector('.dropdown-options, .tool-options, .sub-toolbar-dropdown, .dropdown-list, .floating-palette');
+    if (!menu || menu.contains(trigger)) return;
+
+    setTimeout(() => {
+        const style = window.getComputedStyle(menu);
+        if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') === 0) return;
+        clampOverlayToViewport(menu);
+    }, 30);
+}
+
+if (typeof document !== 'undefined') {
+    document.addEventListener('pointerup', clampDropdownAfterOpen, true);
+    document.addEventListener('click', clampDropdownAfterOpen, true);
+    window.addEventListener('resize', () => {
+        document.querySelectorAll('.dropdown-options, .tool-options, .sub-toolbar-dropdown, .dropdown-list, .floating-palette').forEach(menu => {
+            const style = window.getComputedStyle(menu);
+            if (style.display !== 'none' && style.visibility !== 'hidden' && parseFloat(style.opacity || '1') > 0) {
+                clampOverlayToViewport(menu);
+            }
+        });
+    });
+}

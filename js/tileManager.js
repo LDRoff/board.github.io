@@ -1,6 +1,7 @@
 // --- START OF FILE js/tileManager.js ---
 
-import { getTransformedBoundingBox, doBoxesIntersect } from './geometry.js?v=1.2.3';
+import { getTransformedBoundingBox, doBoxesIntersect } from './geometry.js?v=1.4.19';
+import { getRenderProfile } from './performanceConfig.js?v=1.4.20';
 
 // Размер одной плитки в ЛОГИЧЕСКИХ пикселях
 const TILE_SIZE = 1024;
@@ -154,11 +155,12 @@ export class TileManager {
 
     _renderTile(key, params, state, drawLayerCallback) {
         const { col, row, scaleFactor, dpr } = params;
+        const profile = getRenderProfile();
 
-        // Размер текстуры: ограничиваем 2048px чтобы не превышать лимит GPU
+        // Размер текстуры зависит от выбранного качества рендера (4096 / 2048 / 1024)
         // Добавляем PADDING (2px), чтобы избежать сглаживания краев при масштабировании на границах
         const PADDING = 2;
-        const textureSize = Math.min(2048, Math.ceil((TILE_SIZE + PADDING * 2) * scaleFactor * dpr));
+        const textureSize = Math.min(profile.maxTileTexture, Math.ceil((TILE_SIZE + PADDING * 2) * scaleFactor * dpr));
 
         const c = document.createElement('canvas');
         c.width = textureSize;
@@ -166,14 +168,14 @@ export class TileManager {
 
         const tCtx = c.getContext('2d', { alpha: true });
 
-        // realScale учитывает clamp: если текстура была ограничена 4096px,
+        // realScale учитывает clamp: если текстура была ограничена maxTileTexture,
         // масштаб уменьшается пропорционально, чтобы контент не вылезал за границы
         const realScale = textureSize / (TILE_SIZE + PADDING * 2);
         tCtx.scale(realScale, realScale);
         tCtx.translate(-(col * TILE_SIZE - PADDING), -(row * TILE_SIZE - PADDING));
 
         tCtx.imageSmoothingEnabled = true;
-        tCtx.imageSmoothingQuality = 'high';
+        tCtx.imageSmoothingQuality = profile.smoothingQuality;
 
         const tileRect = {
             x: col * TILE_SIZE - PADDING,
@@ -218,7 +220,7 @@ export class TileManager {
             }
 
             // Skip layers currently being edited — the DOM editor shows them instead.
-            if (layer.isEditing) {
+            if (layer.isEditing || layer._liveSimActive) {
                 return;
             }
 
@@ -242,7 +244,7 @@ export class TileManager {
                 return;
             }
 
-            drawLayerCallback(tCtx, layer, { zoom: 1, isTileRender: true, layers: state.layers });
+            drawLayerCallback(tCtx, layer, { zoom: realScale, isTileRender: true, layers: state.layers, tileManager: this, redraw: state.redraw });
             renderedLayerCount++;
         });
 
@@ -276,23 +278,25 @@ export class TileManager {
 
     drawVisibleTiles(ctx, state, drawLayerCallback) {
         const { panX, panY, zoom, canvas, isInteracting, isMultiTouching, isPanning, isDrawing } = state;
-        const dpr = window.devicePixelRatio || 1;
+        const profile = getRenderProfile();
+        const screenDpr = window.devicePixelRatio || 1;
+        const renderDpr = profile.effectiveDpr;
 
         const isEraser = state.activeTool === 'eraser';
         const isActionActive = isMultiTouching || isPanning || (isDrawing && !isEraser) || isInteracting;
 
         const zoomDiff = Math.abs(zoom - this.cachedZoom);
-        if (zoomDiff > this.cachedZoom * 0.2 && !isActionActive) {
+        if (zoomDiff > this.cachedZoom * profile.zoomRefetchRatio && !isActionActive) {
             if (this.updateTimeout) clearTimeout(this.updateTimeout);
             this.updateTimeout = setTimeout(() => {
                 this.cachedZoom = zoom;
                 if (state.redraw) state.redraw();
                 this.updateTimeout = null;
-            }, 300);
+            }, profile.zoomDebounceMs);
         }
 
-        const logicalCanvasWidth = canvas.width / dpr;
-        const logicalCanvasHeight = canvas.height / dpr;
+        const logicalCanvasWidth = canvas.width / screenDpr;
+        const logicalCanvasHeight = canvas.height / screenDpr;
 
         const worldLeft = -panX / zoom;
         const worldTop = -panY / zoom;
@@ -313,13 +317,13 @@ export class TileManager {
                 const key = `${col}_${row}`;
                 const tile = this.tiles.get(key);
 
-                const needsUpdate = !tile || tile.isDirty || tile.zoom !== targetZoom || tile.dpr !== dpr;
+                const needsUpdate = !tile || tile.isDirty || tile.zoom !== targetZoom || tile.dpr !== renderDpr;
 
                 if (needsUpdate && !this.renderQueue.has(key)) {
                     if (!isActionActive) {
-                        const renderingScale = Math.min(targetZoom, zoom);
+                        const renderingScale = targetZoom;
                         this.renderQueue.set(key, {
-                            col, row, scaleFactor: renderingScale, dpr
+                            col, row, scaleFactor: renderingScale, dpr: renderDpr
                         });
                         queuedCount++;
                     }
@@ -371,7 +375,7 @@ export class TileManager {
             });
         }
 
-        if (this.tiles.size > 80 || this.totalBytes > MAX_TILE_BYTES) {
+        if (this.tiles.size > profile.maxTiles || this.totalBytes > profile.maxTileBytes) {
             // Удаляем только тайлы за пределами вьюпорта (+2 тайла запаса):
             // видимые трогать нельзя, иначе появятся «дыры» до перерисовки.
             const keysToDispose = [];

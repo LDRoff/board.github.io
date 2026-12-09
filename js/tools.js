@@ -1,5 +1,5 @@
-import { snapToGrid } from './utils.js?v=1.2.3';
-import * as hitTest from './hitTest.js?v=1.2.3';
+import { snapToGrid } from './utils.js?v=1.4.19';
+import * as hitTest from './hitTest.js?v=1.4.19';
 
 export function handleBrush(state, pos, e) {
     const pressure = e.pressure > 0 ? e.pressure : 0.5;
@@ -182,13 +182,14 @@ export function handleShapeDrawing(ctx, state, pos, event) {
             end.y = (Math.abs(snappedEndY - pos.y) < SNAP_THRESHOLD) ? snappedEndY : pos.y;
         }
 
-        if (state.activeTool === 'line' && event.shiftKey) {
+        if ((state.activeTool === 'line' || state.activeTool === 'arrow') && event.shiftKey) {
             const dx = end.x - start.x;
             const dy = end.y - start.y;
-            if (Math.abs(dx) > Math.abs(dy)) {
-                end.y = start.y;
-            } else {
-                end.x = start.x;
+            const len = Math.hypot(dx, dy);
+            if (len > 0) {
+                const snapAngle = Math.round(Math.atan2(dy, dx) / (Math.PI / 12)) * (Math.PI / 12);
+                end.x = start.x + len * Math.cos(snapAngle);
+                end.y = start.y + len * Math.sin(snapAngle);
             }
         }
 
@@ -258,11 +259,30 @@ export function handleShapeDrawing(ctx, state, pos, event) {
             ctx.lineTo(end.x, end.y);
             ctx.stroke(); // Initial phase is just a line, fill comes later in specific handlers
         }
-        else if (state.activeTool === 'line') {
+        else if (state.activeTool === 'line' || state.activeTool === 'arrow') {
             ctx.beginPath();
             ctx.moveTo(start.x, start.y);
             ctx.lineTo(end.x, end.y);
             ctx.stroke();
+            if (state.activeTool === 'arrow') {
+                const len = Math.hypot(end.x - start.x, end.y - start.y);
+                if (len > 4) {
+                    const angle = Math.atan2(end.y - start.y, end.x - start.x);
+                    const lw = Math.max(1, Number(state.activeLineWidth) || 2);
+                    const barbLength = Math.min(len * 0.48, 8 + lw * 3.2);
+                    const barbAngle = 28 * Math.PI / 180;
+                    ctx.save();
+                    ctx.setLineDash([]);
+                    ctx.lineCap = 'round';
+                    ctx.lineJoin = 'round';
+                    ctx.beginPath();
+                    ctx.moveTo(end.x - barbLength * Math.cos(angle - barbAngle), end.y - barbLength * Math.sin(angle - barbAngle));
+                    ctx.lineTo(end.x, end.y);
+                    ctx.lineTo(end.x - barbLength * Math.cos(angle + barbAngle), end.y - barbLength * Math.sin(angle + barbAngle));
+                    ctx.stroke();
+                    ctx.restore();
+                }
+            }
         }
         else if (state.activeTool === 'ellipse' || state.activeTool === 'sphere' || state.activeTool === 'truncated-sphere') {
             const rx = Math.abs(end.x - start.x) / 2;
